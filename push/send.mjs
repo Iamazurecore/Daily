@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import { readFileSync } from 'node:fs';
 
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
-const { VAPID_PRIVATE_KEY, PUSH_SUBSCRIPTION, SLOT, DRY_RUN } = process.env;
+const { PUSH_SUBSCRIPTION, SLOT, DRY_RUN } = process.env;
 
 function currentSlot(now = new Date()) {
   const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: cfg.timezone }).format(now);
@@ -13,27 +13,25 @@ function currentSlot(now = new Date()) {
 
 const slot = (SLOT && SLOT.trim()) || currentSlot();
 if (!slot) { console.log('No reminder scheduled this hour.'); process.exit(0); }
-if (!VAPID_PRIVATE_KEY || !PUSH_SUBSCRIPTION) {
-  console.log('Not set up yet: add the VAPID_PRIVATE_KEY and PUSH_SUBSCRIPTION repository secrets.');
-  process.exit(0);
-}
+if (!PUSH_SUBSCRIPTION) { console.log('Not set up yet: add the PUSH_SUBSCRIPTION repository secret (setup code from RECLAIM).'); process.exit(0); }
 
-let subs;
-try { const parsed = JSON.parse(PUSH_SUBSCRIPTION.trim()); subs = Array.isArray(parsed) ? parsed : [parsed]; }
+let devices;
+try { const parsed = JSON.parse(PUSH_SUBSCRIPTION.trim()); devices = Array.isArray(parsed) ? parsed : [parsed]; }
 catch { console.error('PUSH_SUBSCRIPTION is not valid JSON. Copy the setup code from RECLAIM again.'); process.exit(1); }
 
-webpush.setVapidDetails(cfg.subject, cfg.vapidPublicKey, VAPID_PRIVATE_KEY.trim());
 const payload = JSON.stringify({ slot, sent: Date.now() });
-
-for (const sub of subs) {
-  if (DRY_RUN) { const req = webpush.generateRequestDetails(sub, payload, { TTL: 10800 }); console.log('dry run ok', req.method, new URL(req.endpoint).host, req.body.length, 'bytes'); continue; }
+for (const d of devices) {
+  if (!d || !d.subscription || !d.vapidPublicKey || !d.vapidPrivateKey) { console.error('Setup code is incomplete. Copy it from RECLAIM again.'); process.exitCode = 1; continue; }
+  const sub = d.subscription;
+  const opts = { TTL: 10800, urgency: 'normal', topic: `reclaim-${slot}`, vapidDetails: { subject: cfg.subject, publicKey: d.vapidPublicKey, privateKey: d.vapidPrivateKey } };
+  if (DRY_RUN) { const req = webpush.generateRequestDetails(sub, payload, opts); console.log('dry run ok', req.method, new URL(req.endpoint).host, req.body.length, 'bytes, auth', req.headers.Authorization.slice(0, 12)); continue; }
   try {
-    const res = await webpush.sendNotification(sub, payload, { TTL: 10800, urgency: 'normal', topic: `reclaim-${slot}` });
+    const res = await webpush.sendNotification(sub, payload, opts);
     console.log(`Sent "${slot}" (${res.statusCode}).`);
   } catch (e) {
     console.error(`Failed (${e.statusCode || 'error'}): ${e.body || e.message}`);
     if (e.statusCode === 404 || e.statusCode === 410) console.error('This phone subscription has expired. Turn notifications on again in RECLAIM and update the PUSH_SUBSCRIPTION secret.');
-    if (e.statusCode === 403) console.error('Key mismatch: check VAPID_PRIVATE_KEY matches the app.');
+    if (e.statusCode === 403) console.error('Key mismatch: copy a fresh setup code from RECLAIM and update the secret.');
     process.exitCode = 1;
   }
 }

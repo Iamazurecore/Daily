@@ -333,7 +333,7 @@ details>summary::-webkit-details-marker{display:none}
 <div id="app" aria-live="polite"></div>
 <noscript><p style="padding:24px;color:#aaa">RECLAIM needs JavaScript enabled.</p></noscript>
 <script>
-const PUSH_CFG = {"repo": "Iamazurecore/Daily", "vapidPublicKey": "BIh-oPI2SZNEfd1C1TLPSFa8dL3dyS5kOvzAC1HhjsMAfPv2g5kWtcA8O-_HULwVl9Nj9CmdepyVY-dE0VwrbK4", "schedule": {"07": "morning", "12": "midday", "17": "afternoon", "20": "evening", "22": "night"}, "timezone": "Europe/London"};
+const PUSH_CFG = {"repo": "Iamazurecore/Daily", "schedule": {"07": "morning", "12": "midday", "17": "afternoon", "20": "evening", "22": "night"}, "timezone": "Europe/London"};
 /* ============ core: utils, dates, store, ui primitives ============ */
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
@@ -3859,6 +3859,14 @@ function registerSW() {
   if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
   navigator.serviceWorker.register('./sw.js').then(r => { SW_REG = r; writeSummary(); }).catch(() => { });
 }
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/* The phone creates its own signing key pair. The private half only ever goes into the user's own GitHub secret. */
+async function deviceKeys() {
+  if (S.push.vapid && S.push.vapid.pub && S.push.vapid.priv) return S.push.vapid;
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const pub = b64url(await crypto.subtle.exportKey('raw', kp.publicKey)), priv = (await crypto.subtle.exportKey('jwk', kp.privateKey)).d;
+  S.push.vapid = { pub, priv }; save(true); return S.push.vapid;
+}
 function b64urlToBytes(s) { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); }
 
 /* small summary the service worker reads: no recovery data, just counts and today's verse */
@@ -3912,23 +3920,26 @@ on('push-enable', async () => {
   if (perm !== 'granted') { toast('Notifications weren’t allowed.'); render(); return; }
   try {
     const reg = SW_REG || await navigator.serviceWorker.ready;
+    const keys = await deviceKeys();
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(PUSH_CFG.vapidPublicKey) });
-    S.push = { enabled: true, sub: JSON.stringify(sub), at: Date.now() }; save(); writeSummary(); render(); openPushSetup();
+    if (sub && S.push.keyPub !== keys.pub) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(keys.pub) });
+    const code = JSON.stringify({ v: 1, subscription: sub.toJSON(), vapidPublicKey: keys.pub, vapidPrivateKey: keys.priv });
+    S.push = { ...S.push, enabled: true, sub: code, keyPub: keys.pub, at: Date.now() }; save(); writeSummary(); render(); openPushSetup();
   } catch (e) { toast('Couldn’t subscribe: ' + (e && e.message ? e.message : 'unknown error')); }
 });
 on('push-off', async () => {
   if (!(await confirmSheet({ title: 'Turn off notifications?', body: 'This phone will stop receiving RECLAIM notifications. You can turn them on again any time.', ok: 'Turn off' }))) return;
   try { const reg = SW_REG || await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch { }
-  S.push = { enabled: false, sub: '', at: 0 }; save(); render(); toast('Notifications off.');
+  S.push = { enabled: false, sub: '', at: 0, vapid: S.push.vapid, keyPub: S.push.keyPub }; save(); render(); toast('Notifications off.');
 });
 on('push-setup', () => openPushSetup());
 function openPushSetup() {
   const repo = PUSH_CFG.repo;
   const sh = openSheet(`${sheetHead('Connect your phone', 'One-time setup, about a minute.')}
     <div class="list">
-      <div class="li"><span class="pill">1</span><div class="grow"><p class="small" style="font-weight:600">Copy your phone's setup code</p><p class="xs muted">It tells the scheduler where to deliver. It isn't personal data.</p></div><button class="btn btn-accent btn-sm" data-action="push-copy">Copy</button></div>
-      <div class="li"><span class="pill">2</span><div class="grow"><p class="small" style="font-weight:600">Add it to GitHub</p><p class="xs muted">Name: <span class="kbd">PUSH_SUBSCRIPTION</span>. Paste the code as the value, then tap Add secret.</p></div><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="https://github.com/${repo}/settings/secrets/actions/new" target="_blank" rel="noopener">Open</a></div>
+      <div class="li"><span class="pill">1</span><div class="grow"><p class="small" style="font-weight:600">Copy your phone's setup code</p><p class="xs muted">Contains this phone's delivery address and its private sending key. Paste it only into GitHub.</p></div><button class="btn btn-accent btn-sm" data-action="push-copy">Copy</button></div>
+      <div class="li"><span class="pill">2</span><div class="grow"><p class="small" style="font-weight:600">Add it to GitHub</p><p class="xs muted">Name: <span class="kbd">PUSH_SUBSCRIPTION</span>. Paste the code as the secret, then tap Add secret. Only you can see it.</p></div><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="https://github.com/${repo}/settings/secrets/actions/new" target="_blank" rel="noopener">Open</a></div>
       <div class="li"><span class="pill">3</span><div class="grow"><p class="small" style="font-weight:600">Send a test</p><p class="xs muted">Actions › Reminders › Run workflow</p></div><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="https://github.com/${repo}/actions/workflows/reminders.yml" target="_blank" rel="noopener">Open</a></div>
     </div>
     <textarea class="input" id="push-code" readonly rows="3" style="margin-top:12px;font-family:var(--mono);font-size:12px">${esc(S.push.sub)}</textarea>

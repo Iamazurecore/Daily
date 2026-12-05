@@ -26,6 +26,5 @@ jobs:
       - run: npm install --prefix push --no-audit --no-fund --silent
       - run: node push/send.mjs
         env:
-          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
           SLOT: ${{ github.event.inputs.slot }}

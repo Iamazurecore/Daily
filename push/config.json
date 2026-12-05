@@ -2,6 +2,11 @@
   "repo": "Iamazurecore/Daily",
   "subject": "https://iamazurecore.github.io/Daily/",
   "timezone": "Europe/London",
-  "vapidPublicKey": "BIh-oPI2SZNEfd1C1TLPSFa8dL3dyS5kOvzAC1HhjsMAfPv2g5kWtcA8O-_HULwVl9Nj9CmdepyVY-dE0VwrbK4",
-  "schedule": { "07": "morning", "12": "midday", "17": "afternoon", "20": "evening", "22": "night" }
+  "schedule": {
+    "07": "morning",
+    "12": "midday",
+    "17": "afternoon",
+    "20": "evening",
+    "22": "night"
+  }
 }
