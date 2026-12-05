@@ -73,7 +73,7 @@ self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch { }
   e.waitUntil(readSummary().then(s => {
     const m = compose(d.slot || 'checkin', s);
-    return self.registration.showNotification(m.title, { body: m.body, tag: 'reclaim-' + (d.slot || 'x'), icon: './icon-192.png', data: { url: './' } });
+    return self.registration.showNotification(m.title, { body: m.body, tag: 'reclaim-' + (d.slot || 'x') + '-' + (d.sent || Date.now()), renotify: true, icon: './icon-192.png', data: { url: './' } });
   }));
 });
 self.addEventListener('notificationclick', (e) => {
