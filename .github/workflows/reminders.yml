@@ -1,0 +1,31 @@
+name: Reminders
+on:
+  schedule:
+    # Every hour, 05:05–22:05 UTC. The script sends only at the hours in push/config.json (London time).
+    - cron: '5 5-22 * * *'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Send now: test, morning, midday, afternoon, evening or night'
+        required: true
+        default: 'test'
+permissions:
+  contents: read
+concurrency:
+  group: reminders
+  cancel-in-progress: false
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --prefix push --no-audit --no-fund --silent
+      - run: node push/send.mjs
+        env:
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
+          SLOT: ${{ github.event.inputs.slot }}
