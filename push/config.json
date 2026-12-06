@@ -6,8 +6,7 @@
     "07": "morning",
     "12": "midday",
     "17": "afternoon",
-    "20": "evening",
-    "21": "lastcall",
-    "22": "night"
+    "21": "evening",
+    "23": "lastcall"
   }
 }
