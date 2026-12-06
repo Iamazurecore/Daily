@@ -1,8 +1,8 @@
 name: Reminders
 on:
   schedule:
-    # GitHub often skips scheduled runs, so check every 10 minutes. Each notification is due for
-    # 90 minutes after its time (push/config.json, London time) and is sent once per day.
+    # Backup only: cron-job.org triggers this every 5 minutes. Daily notifications (push/config.json,
+    # London time) are sent once each; personal reminders are sent in the 5-minute tick they fall in.
     - cron: '*/10 6-23 * * *'
   workflow_dispatch:
     inputs:
@@ -12,6 +12,7 @@ on:
         default: 'auto'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: reminders
   cancel-in-progress: false
@@ -37,7 +38,7 @@ jobs:
       - id: send
         if: steps.due.outputs.slot != '' && steps.seen.outputs.cache-hit != 'true'
         run: |
-          npm install --prefix push --no-audit --no-fund --silent
+          [ -d push/node_modules ] || npm install --prefix push --no-audit --no-fund --silent
           node push/send.mjs
           mkdir -p push/.sent && date -u > push/.sent/stamp
         env:
@@ -48,3 +49,37 @@ jobs:
         with:
           path: push/.sent
           key: ${{ steps.due.outputs.key }}
+      # ---- personal reminders (times only; the phone supplies the text) ----
+      - id: runat
+        if: always() && (github.event_name == 'schedule' || github.event.inputs.slot == '' || github.event.inputs.slot == 'auto')
+        run: echo "at=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }} --jq .created_at)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: rem
+        if: always() && steps.runat.outputs.at != ''
+        run: node push/reminders.mjs
+        env:
+          REMINDERS: ${{ vars.REMINDERS }}
+          RUN_AT: ${{ steps.runat.outputs.at }}
+      - id: remseen
+        if: always() && steps.rem.outputs.count != '' && steps.rem.outputs.count != '0'
+        uses: actions/cache/restore@v4
+        with:
+          path: push/.rem
+          key: ${{ steps.rem.outputs.key }}
+          lookup-only: true
+      - id: remsend
+        if: always() && steps.rem.outputs.count != '' && steps.rem.outputs.count != '0' && steps.remseen.outputs.cache-hit != 'true'
+        run: |
+          [ -d push/node_modules ] || npm install --prefix push --no-audit --no-fund --silent
+          node push/send.mjs
+          mkdir -p push/.rem && date -u > push/.rem/stamp
+        env:
+          PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
+          PAYLOADS: ${{ steps.rem.outputs.payloads }}
+          SLOT: ''
+      - if: always() && steps.remsend.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: push/.rem
+          key: ${{ steps.rem.outputs.key }}

@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="RECLAIM">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
@@ -423,6 +423,14 @@ details>summary::-webkit-details-marker{display:none}
 .wk-key{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
 .wk-key.done{background:var(--accent-strong)}.wk-key.rest{background:var(--warn)}.wk-key.miss{background:var(--danger);opacity:.6}
 
+/* ---------- reminders ---------- */
+.rem-bell{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);flex:none}
+.rem-bell.ring svg{animation:ring 1s var(--ease) 3;transform-origin:50% 10%}
+@keyframes ring{0%,100%{transform:rotate(0)}15%{transform:rotate(16deg)}30%{transform:rotate(-14deg)}45%{transform:rotate(10deg)}60%{transform:rotate(-6deg)}75%{transform:rotate(3deg)}}
+.rem-alert{position:fixed;left:12px;right:12px;top:calc(10px + var(--safe-t));z-index:96;max-width:520px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:14px 14px 14px 16px;border-radius:22px;
+  background:color-mix(in srgb,var(--surface-2) 92%,transparent);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:0 18px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);animation:toastIn .55s var(--spring) both}
+.rem-alert .grow{min-width:0}
+
 </style>
 </head>
 <body>
@@ -643,6 +651,7 @@ const I = {
   brain: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3 2.5 2.5 0 0 0 3-2.5V6.5A2.5 2.5 0 0 0 9 4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3 2.5 2.5 0 0 1-3-2.5"/>',
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
   dl: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
 };
 const icon = (n, s = 20, extra = '') => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${I[n] || ''}</svg>`;
 
@@ -1384,6 +1393,8 @@ function viewHome() {
 
   ${topTasks.length ? `<div class="section-title"><h2>Top priorities</h2><button class="link" data-action="go" data-tab="focus">All</button></div>
   <div class="list">${topTasks.map(taskRow).join('')}</div>` : ''}
+
+  ${remindersSection()}
 
   <div class="section-title"><h2>Next up</h2><button class="link" data-action="show-schedule">Your day</button></div>
   <div class="list"><button class="li" data-action="show-schedule"><span class="pill num" style="min-width:74px;justify-content:center">${fmtClock(next.time)}</span><div class="grow"><p style="font-weight:600">${next.title}</p><p class="xs muted">${next.desc}</p></div></button></div>
@@ -2533,6 +2544,7 @@ function viewProfile() {
   </div>
 
   ${pushSection()}
+  <div class="list" style="margin-top:10px"><button class="li" data-action="rem-setup"><span class="rem-bell">${icon('bell', 16)}</span><div class="grow"><p>Reminder alerts</p><p class="xs muted">${S.reminderSync && S.reminderSync.ok ? 'Connected. Your own reminders reach the phone' : 'Off. Your reminders ring only while the app is open'}</p></div><span class="faint">${icon('chev', 16)}</span></button></div>
   <div class="section-title"><h2>While the app is open</h2></div>
   <div class="list" id="notify-list">
     ${Object.entries(S.notify).filter(([k]) => !k.startsWith('scr_') || scriptureOn()).map(([k, n]) => `<div class="li"><div class="grow"><p>${NOTIFY_LABELS[k]}</p></div><input class="input" type="time" style="width:124px;padding:8px 10px" data-ntime="${k}" value="${n.time}">${toggle('n-' + k, n.on, NOTIFY_LABELS[k])}</div>`).join('')}
@@ -2651,7 +2663,7 @@ on('routine-save', () => {
 });
 
 /* ---------- data ---------- */
-on('export', () => { download(`reclaim-backup-${today()}.json`, JSON.stringify({ app: 'RECLAIM', exported: new Date().toISOString(), data: S }, null, 2)); toast('Backup downloaded. It is not encrypted.'); });
+on('export', () => { const data = JSON.parse(JSON.stringify(S)); if (data.reminderSync) data.reminderSync.token = ''; download(`reclaim-backup-${today()}.json`, JSON.stringify({ app: 'RECLAIM', exported: new Date().toISOString(), data }, null, 2)); toast('Backup downloaded. It is not encrypted.'); });
 async function importData(file) {
   try {
     if (file.size > 20 * 1024 * 1024) throw new Error('too large');
@@ -4436,6 +4448,212 @@ function consumeCheckinHash() {
   setTimeout(openCheckinFromLink, 500);
 }
 
+/* ============ personal reminders ============
+   Text stays on the phone (IndexedDB for the service worker). Only ids + times are synced to the
+   REMINDERS Actions variable, which the 5-minute tick reads to send a push. While the app is open,
+   reminders also ring in-app at the exact time. */
+const REM_STEP = 5 * 60 * 1000;
+const roundUp5 = (ms) => Math.ceil(ms / REM_STEP) * REM_STEP;
+const REM_API = () => `https://api.github.com/repos/${PUSH_CFG.repo}/actions/variables`;
+function remState() { S.reminders ||= []; S.reminderSync ||= { token: '', ok: false, at: 0, error: '' }; return S.reminders; }
+
+/* next time a reminder fires (ms), or null if a one-off has passed */
+function remNext(r, now = Date.now()) {
+  if (r.at) return r.at > now - 60000 ? r.at : null;
+  const [h, m] = r.t.split(':').map(Number);
+  for (let i = 0; i < 8; i++) {
+    const d = new Date(now); d.setDate(d.getDate() + i); d.setHours(h, m, 0, 0);
+    if (d.getTime() <= now) continue;
+    const wd = d.getDay(); if (r.rep === 'weekdays' && (wd === 0 || wd === 6)) continue;
+    return d.getTime();
+  }
+  return null;
+}
+const remWhen = (ms) => { const k = ymd(ms), t = today(); return `${k === t ? 'Today' : k === addDays(t, 1) ? 'Tomorrow' : fmtDate(k, { weekday: 'short', day: 'numeric', month: 'short' })} ${fmtTime(ms)}`; };
+const remRepeatLabel = (r) => r.rep === 'daily' ? `Every day at ${fmtClock(r.t)}` : r.rep === 'weekdays' ? `Weekdays at ${fmtClock(r.t)}` : '';
+function upcomingReminders() {
+  const now = Date.now();
+  return remState().map(r => ({ r, next: remNext(r, now) })).filter(x => x.next).sort((a, b) => a.next - b.next);
+}
+
+/* ---------- Home section ---------- */
+function remindersSection() {
+  const up = upcomingReminders(), sync = remState() && S.reminderSync;
+  return `<div class="section-title"><h2>Reminders</h2><button class="link" data-action="rem-new">Add</button></div>
+  <div class="list">${up.length ? up.slice(0, 4).map(({ r, next }) => `<button class="li" data-action="rem-open" data-id="${r.id}"><span class="rem-bell">${icon('bell', 17)}</span><div class="grow"><p style="font-weight:600">${esc(r.title)}</p><p class="xs muted">${r.rep ? remRepeatLabel(r) + ' · next ' + remWhen(next) : remWhen(next)}</p></div><span class="faint">${icon('chev', 16)}</span></button>`).join('')
+    : `<button class="li" data-action="rem-new"><span class="rem-bell">${icon('plus', 17)}</span><div class="grow"><p style="font-weight:600">Set a reminder</p><p class="xs muted">"Workout in 10 minutes", "Read at 7pm"…</p></div></button>`}</div>
+  ${!sync.ok ? `<p class="xs muted" style="margin:8px 6px 0">${up.length ? 'These ring only while RECLAIM is open. ' : ''}<button class="link" style="font-size:13px" data-action="rem-setup">Turn on phone alerts for reminders</button></p>` : ''}`;
+}
+
+/* ---------- create / edit ---------- */
+on('rem-new', () => openReminderSheet());
+function openReminderSheet(existing) {
+  closeAllSheets();
+  const r = existing || {};
+  const def = new Date(roundUp5(Date.now() + 30 * 60000));
+  const timeVal = r.t || `${pad(def.getHours())}:${pad(def.getMinutes())}`;
+  const dateVal = r.at ? ymd(r.at) : ymd(def);
+  const sh = openSheet(`${sheetHead(existing ? 'Edit reminder' : 'New reminder', 'Rounded to the next 5 minutes.')}
+    <label class="field"><span>Remind me to</span><input class="input" id="rm-title" maxlength="80" value="${esc(r.title || '')}" placeholder="e.g. Start my workout" autofocus></label>
+    ${existing ? '' : `<p class="label" style="margin:0 4px 8px">Quick</p>
+    <div class="chips" style="margin-bottom:16px">${[[10, 'In 10 min'], [30, 'In 30 min'], [60, 'In 1 hour'], [120, 'In 2 hours']].map(([m, l]) => `<button type="button" class="chip" data-action="rem-quick" data-m="${m}">${l}</button>`).join('')}</div>`}
+    <label class="field"><span>Repeat</span>${chipGroup('rm-rep', [['', 'Once'], ['daily', 'Every day'], ['weekdays', 'Weekdays']], [r.rep || ''])}</label>
+    <div class="grid2"><label class="field" id="rm-date-wrap" ${r.rep ? 'hidden' : ''}><span>Date</span><input class="input" type="date" id="rm-date" value="${dateVal}" min="${today()}"></label>
+    <label class="field"><span>Time</span><input class="input" type="time" id="rm-time" step="300" value="${r.at ? fmtTime(r.at).slice(0, 5) && `${pad(new Date(r.at).getHours())}:${pad(new Date(r.at).getMinutes())}` : timeVal}"></label></div>
+    <p class="xs muted" id="rm-preview" style="margin:-6px 4px 14px"></p>
+    <p class="err" id="rm-err" hidden></p>
+    <button class="btn btn-accent btn-block" data-action="rem-save" data-id="${existing ? existing.id : ''}">${existing ? 'Save' : 'Set reminder'}</button>`);
+  const upd = () => {
+    const rep = chipValue(sh, 'rm-rep') || ''; $('#rm-date-wrap', sh).hidden = !!rep;
+    const p = readReminderForm(sh); $('#rm-preview', sh).textContent = p.error ? '' : p.rep ? `${remRepeatLabel(p)}. Next: ${remWhen(remNext(p))}.` : `Alert at ${remWhen(p.at)}.`;
+  };
+  sh.addEventListener('chipchange', upd); sh.addEventListener('input', upd); sh.addEventListener('change', upd); upd();
+}
+function readReminderForm(sh) {
+  const title = $('#rm-title', sh).value.trim(), rep = chipValue(sh, 'rm-rep') || '', tv = $('#rm-time', sh).value;
+  if (!tv) return { error: 'Choose a time.' };
+  let [h, m] = tv.split(':').map(Number); m = Math.ceil(m / 5) * 5; if (m === 60) { m = 0; h = (h + 1) % 24; }
+  if (rep) return { title, rep, t: `${pad(h)}:${pad(m)}` };
+  const d = parseYmd($('#rm-date', sh).value || today()); d.setHours(h, m, 0, 0);
+  return { title, at: d.getTime() };
+}
+on('rem-quick', (el) => {
+  const sh = topSheet(), t = new Date(roundUp5(Date.now() + Number(el.dataset.m) * 60000));
+  $$('[data-chips="rm-rep"] .chip', sh).forEach(c => c.setAttribute('aria-pressed', c.dataset.v === ''));
+  $('#rm-date', sh).value = ymd(t); $('#rm-time', sh).value = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  $('#rm-date-wrap', sh).hidden = false; sh.dispatchEvent(new Event('input')); haptic(8);
+  if (!$('#rm-title', sh).value.trim()) $('#rm-title', sh).focus();
+});
+on('rem-save', (el) => {
+  const sh = topSheet(), f = readReminderForm(sh), err = $('#rm-err', sh);
+  if (f.error) { err.textContent = f.error; err.hidden = false; return; }
+  if (!f.title) { err.textContent = 'What should the reminder say?'; err.hidden = false; return; }
+  if (f.at && f.at <= Date.now()) { err.textContent = 'That time has already passed.'; err.hidden = false; return; }
+  unlockAudio();
+  const list = remState(), id = el.dataset.id;
+  if (id) { const r = list.find(x => x.id === id); delete r.at; delete r.t; delete r.rep; delete r.firedAt; Object.assign(r, f); }
+  else list.push({ id: 'r' + uid(), created: Date.now(), ...f });
+  save(); closeSheet(); render(); syncReminders();
+  toast(S.reminderSync.ok ? `Reminder set for ${remWhen(f.at || remNext(f))}.` : `Set. It rings while RECLAIM is open. Turn on phone alerts so it reaches you when closed.`, 3600);
+});
+on('rem-open', (el) => {
+  const r = remState().find(x => x.id === el.dataset.id); if (!r) return;
+  const next = remNext(r);
+  openSheet(`${sheetHead(esc(r.title), r.rep ? remRepeatLabel(r) : remWhen(r.at))}
+    <div class="list">
+      <button class="li" data-action="rem-edit" data-id="${r.id}"><span class="rem-bell">${icon('edit', 16)}</span><p class="grow">Edit</p></button>
+      <button class="li" data-action="rem-ics" data-id="${r.id}"><span class="rem-bell">${icon('dl', 16)}</span><div class="grow"><p>Add to iPhone Calendar</p><p class="xs muted">Rings at the exact minute, even with RECLAIM closed</p></div></button>
+      <button class="li" data-action="rem-del" data-id="${r.id}"><span class="rem-bell" style="color:var(--danger)">${icon('trash', 16)}</span><p class="grow" style="color:var(--danger)">Delete</p></button>
+    </div>${next ? `<p class="xs muted" style="margin:10px 6px 0">Next alert: ${remWhen(next)}</p>` : ''}`);
+});
+on('rem-edit', (el) => openReminderSheet(remState().find(x => x.id === el.dataset.id)));
+on('rem-del', (el) => { S.reminders = remState().filter(x => x.id !== el.dataset.id); save(); closeAllSheets(); render(); syncReminders(); toast('Reminder deleted.'); });
+on('rem-ics', (el) => {
+  const r = remState().find(x => x.id === el.dataset.id), start = new Date(remNext(r) || Date.now());
+  const f = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  const end = new Date(start.getTime() + 5 * 60000), stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+  const rule = r.rep === 'daily' ? 'RRULE:FREQ=DAILY' : r.rep === 'weekdays' ? 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' : '';
+  const safe = (s) => s.replace(/[\\;,]/g, (c) => '\\' + c).replace(/\n/g, ' ');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RECLAIM//EN', 'BEGIN:VEVENT', `UID:${r.id}@reclaim`, `DTSTAMP:${stamp}`, `DTSTART:${f(start)}`, `DTEND:${f(end)}`, rule, `SUMMARY:${safe(r.title)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${safe(r.title)}`, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].filter(Boolean).join('\r\n');
+  download(`reminder-${r.id}.ics`, ics, 'text/calendar'); toast('Open the file and tap Add to Calendar.');
+});
+
+/* ---------- in-app ringing (exact time while open) ---------- */
+let AUDIO = null;
+function unlockAudio() { try { AUDIO ||= new (window.AudioContext || window.webkitAudioContext)(); if (AUDIO.state === 'suspended') AUDIO.resume(); } catch { } }
+document.addEventListener('pointerdown', unlockAudio, { once: true });
+function chime() {
+  try {
+    unlockAudio(); if (!AUDIO) return; const t0 = AUDIO.currentTime;
+    [0, .35, .7].forEach((dt, n) => [880, 1318.5].forEach((f, i) => {
+      const o = AUDIO.createOscillator(), g = AUDIO.createGain(); o.type = 'sine'; o.frequency.value = f * (n === 2 ? 1.122 : 1);
+      g.gain.setValueAtTime(0.0001, t0 + dt); g.gain.exponentialRampToValueAtTime(i ? .12 : .25, t0 + dt + .02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 1.1);
+      o.connect(g).connect(AUDIO.destination); o.start(t0 + dt); o.stop(t0 + dt + 1.2);
+    }));
+  } catch { }
+  if (navigator.vibrate) try { navigator.vibrate([200, 100, 200]); } catch { }
+}
+function checkReminders() {
+  if (!S.profile.onboarded || LOCKED) return;
+  const now = Date.now(); let changed = false;
+  for (const r of remState()) {
+    const due = r.at ? r.at : (() => { const [h, m] = r.t.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); const wd = d.getDay(); return r.rep === 'weekdays' && (wd === 0 || wd === 6) ? null : d.getTime(); })();
+    if (!due || due > now || now - due > 15 * 60000 || (r.firedAt && r.firedAt >= due)) continue;
+    r.firedAt = due; changed = true;
+    if (!document.hidden) { chime(); showReminderAlert(r); }
+  }
+  const before = S.reminders.length;
+  S.reminders = S.reminders.filter(r => !(r.at && r.at < now - 24 * 3600e3));
+  if (changed || S.reminders.length !== before) { save(); if (ROUTE.tab === 'home') softRender(); if (S.reminders.length !== before) syncReminders(); }
+}
+function showReminderAlert(r) {
+  $$('.rem-alert').forEach(x => x.remove());
+  const el = document.createElement('div'); el.className = 'rem-alert'; el.setAttribute('role', 'alert');
+  el.innerHTML = `<span class="rem-bell ring">${icon('bell', 20)}</span><div class="grow"><p class="xs muted">Reminder</p><p style="font-weight:650">${esc(r.title)}</p></div><button class="btn btn-white btn-sm" data-action="rem-dismiss">OK</button>`;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 60000);
+}
+on('rem-dismiss', (b) => b.closest('.rem-alert').remove());
+
+/* ---------- sync: ids + times to the REMINDERS variable; titles to IndexedDB for the worker ---------- */
+function reminderPayload() {
+  return JSON.stringify({ v: 1, items: remState().map(r => r.at ? { id: r.id, at: new Date(r.at).toISOString() } : { id: r.id, t: r.t, rep: r.rep }) });
+}
+function writeReminderTitles() {
+  try {
+    const titles = Object.fromEntries(remState().map(r => [r.id, r.title]));
+    const o = indexedDB.open('reclaim-sw', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('kv');
+    o.onsuccess = () => { try { o.result.transaction('kv', 'readwrite').objectStore('kv').put(titles, 'reminders'); } catch { } };
+  } catch { }
+}
+let syncTimer = null;
+function syncReminders() {
+  writeReminderTitles();
+  clearTimeout(syncTimer); syncTimer = setTimeout(pushReminderList, 600);
+}
+async function pushReminderList() {
+  const st = S.reminderSync; if (!st || !st.token) return false;
+  const headers = { Authorization: `Bearer ${st.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json' };
+  const body = JSON.stringify({ name: 'REMINDERS', value: reminderPayload() });
+  try {
+    let res = await fetch(`${REM_API()}/REMINDERS`, { method: 'PATCH', headers, body });
+    if (res.status === 404) res = await fetch(REM_API(), { method: 'POST', headers, body });
+    if (res.ok) { st.ok = true; st.error = ''; st.at = Date.now(); save(); return true; }
+    st.ok = false; st.error = res.status === 401 ? 'GitHub rejected the key. Paste it again.' : res.status === 403 ? 'The key needs the "Variables: Read and write" permission.' : `GitHub error ${res.status}.`;
+  } catch { st.error = 'No connection. It will retry when you’re online.'; }
+  save(); return false;
+}
+window.addEventListener('online', () => { if (S.reminderSync && S.reminderSync.token) pushReminderList(); });
+
+/* ---------- one-time setup ---------- */
+on('rem-setup', () => {
+  closeAllSheets(); const st = remState() && S.reminderSync, repo = PUSH_CFG.repo;
+  const sh = openSheet(`${sheetHead('Phone alerts for reminders', 'One-time setup, about 2 minutes.')}
+    ${st.ok ? `<div class="notice" style="margin-bottom:14px"><b>Connected.</b> Reminders reach your phone even when RECLAIM is closed. Last synced ${fmtWhen(st.at)}.</div>` : ''}
+    <div class="list">
+      <div class="li"><span class="pill">1</span><div class="grow"><p class="small" style="font-weight:600">Give your GitHub key one more permission</p><p class="xs muted">Open your key, tap Edit, then Add permissions. Choose <b>Variables</b> and set it to <b>Read and write</b>, then Update.</p></div><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">Open</a></div>
+      <div class="li"><span class="pill">2</span><div class="grow"><p class="small" style="font-weight:600">Check every 5 minutes</p><p class="xs muted">On cron-job.org, edit your job. Set Execution schedule to <b>Every 5 minutes</b>, then Save.</p></div><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="https://console.cron-job.org/jobs" target="_blank" rel="noopener">Open</a></div>
+      <div class="li"><span class="pill">3</span><div class="grow"><p class="small" style="font-weight:600">Paste the same key here</p><p class="xs muted">It stays on this phone (encrypted if you use a PIN) and is only used to save reminder times to ${esc(repo)}.</p></div></div>
+    </div>
+    <input class="input" id="rs-token" type="password" autocomplete="off" placeholder="github_pat_…" style="margin-top:12px" value="${st.token ? '•'.repeat(12) : ''}">
+    <p class="err" id="rs-err" ${st.error ? '' : 'hidden'}>${esc(st.error || '')}</p>
+    <button class="btn btn-accent btn-block" style="margin-top:12px" data-action="rs-connect">${st.ok ? 'Reconnect' : 'Connect'}</button>
+    ${st.token ? '<button class="btn btn-quiet btn-block btn-sm" style="margin-top:4px" data-action="rs-forget">Remove key from this phone</button>' : ''}`);
+});
+on('rs-connect', async () => {
+  const sh = topSheet(), v = $('#rs-token', sh).value.trim(), err = $('#rs-err', sh);
+  if (!v.startsWith('•')) {
+    if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(v)) { err.textContent = 'That doesn’t look like a GitHub key. It starts with github_pat_.'; err.hidden = false; return; }
+    S.reminderSync.token = v;
+  }
+  err.hidden = true; const btn = sh.querySelector('[data-action="rs-connect"]'); btn.disabled = true; btn.textContent = 'Connecting…';
+  const ok = await pushReminderList();
+  btn.disabled = false; btn.textContent = ok ? 'Connected' : 'Connect';
+  if (ok) { closeSheet(); render(); toast('Connected. Reminders will reach your phone.'); }
+  else { err.textContent = S.reminderSync.error || 'Couldn’t connect.'; err.hidden = false; }
+});
+on('rs-forget', () => { S.reminderSync = { token: '', ok: false, at: 0, error: '' }; save(); closeSheet(); render(); toast('Key removed from this phone.'); });
+
 /* ============ app shell: router, onboarding, lock, notifications, boot ============ */
 const ROUTE = { tab: 'home', sub: { discipline: 'recovery', focus: 'today', insights: 'overview', scripture: 'today' }, range: 7 };
 const TABS = [['home', 'Home', 'home'], ['discipline', 'Discipline', 'shield'], ['fitness', 'Fitness', 'bolt'], ['focus', 'Focus', 'target'], ['insights', 'Insights', 'chart']];
@@ -4629,7 +4847,7 @@ function boot2() {
   applyTheme(); shell(); registerSW();
   if (!S.profile.onboarded) { startOnboarding(); return; }
   if (!S.habits.length) S.habits = defaults().habits;
-  render(true);
+  render(true); writeReminderTitles();
   if (S.activeSession && !S.activeSession.status) resumeActiveSession();
   else consumeCheckinHash();
 }
@@ -4640,6 +4858,7 @@ function boot() {
   loadPlain(); boot2();
 }
 setInterval(() => { const cd = $('[data-countdown]'); if (cd && cd.textContent !== 'Done' && cd.textContent !== 'Closed') { if (deadlinePassed()) render(); else cd.textContent = untilDeadline() + ' to 10pm'; } }, 30000);
+setInterval(() => { try { checkReminders(); } catch (e) { console.warn(e); } }, 10000);
 setInterval(() => { checkNotifications(); if (today() !== LAST_DAY) { LAST_DAY = today(); if (!SESS && !INT && !WK) render(); } }, 20000);
 window.addEventListener('error', (e) => console.error('RECLAIM error:', e.message));
 document.addEventListener('DOMContentLoaded', boot);
