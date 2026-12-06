@@ -2266,6 +2266,45 @@ function pinEntry({ title, sub, confirm }) {
 }
 const keypadHTML = (withOk) => `<div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-key="${n}">${n}</button>`).join('')}<button type="button" data-key="${withOk ? 'ok' : 'del'}" class="${withOk ? '' : 'blank'}" style="font-size:15px;font-weight:600" aria-label="${withOk ? 'Confirm' : 'Delete'}">${withOk ? 'OK' : '⌫'}</button><button type="button" data-key="0">0</button><button type="button" data-key="del" class="blank" style="font-size:20px" aria-label="Delete">⌫</button></div>`;
 
+/* ============ daily quotes: short, well-known sayings; attributed only where the source is well established ============ */
+const QUOTES = [
+  ['Rome wasn’t built in a day.', 'Proverb'],
+  ['Fall seven times, stand up eight.', 'Japanese proverb'],
+  ['Slow and steady wins the race.', 'Aesop'],
+  ['Little by little, a little becomes a lot.', 'Tanzanian proverb'],
+  ['Be not afraid of going slowly; be afraid only of standing still.', 'Chinese proverb'],
+  ['The best time to plant a tree was 20 years ago. The second best time is now.', 'Proverb'],
+  ['A journey of a thousand miles begins with a single step.', 'Laozi'],
+  ['The man who moves a mountain begins by carrying away small stones.', 'Proverb'],
+  ['We suffer more often in imagination than in reality.', 'Seneca'],
+  ['Difficulties strengthen the mind, as labour does the body.', 'Seneca'],
+  ['Waste no more time arguing what a good man should be. Be one.', 'Marcus Aurelius'],
+  ['No man is free who is not master of himself.', 'Epictetus'],
+  ['First say to yourself what you would be; then do what you have to do.', 'Epictetus'],
+  ['Well done is better than well said.', 'Benjamin Franklin'],
+  ['Energy and persistence conquer all things.', 'Benjamin Franklin'],
+  ['Discipline is the bridge between goals and accomplishment.', 'Jim Rohn'],
+  ['Motivation is what gets you started. Habit is what keeps you going.', 'Jim Ryun'],
+  ['Don’t count the days. Make the days count.', 'Muhammad Ali'],
+  ['Hard work beats talent when talent doesn’t work hard.', 'Tim Notke'],
+  ['Small deeds done are better than great deeds planned.', 'Peter Marshall'],
+  ['Success is the sum of small efforts, repeated day in and day out.', 'Robert Collier'],
+  ['What you do every day matters more than what you do once in a while.', 'Gretchen Rubin'],
+  ['Champions keep playing until they get it right.', 'Billie Jean King'],
+  ['The secret of getting ahead is getting started.', 'Saying'],
+  ['Suffer the pain of discipline or suffer the pain of regret.', 'Saying'],
+  ['Patience is bitter, but its fruit is sweet.', 'Proverb'],
+  ['Don’t wish it were easier. Wish you were better.', 'Jim Rohn'],
+  ['You don’t have to be great to start, but you have to start to be great.', 'Zig Ziglar'],
+  ['It is not that we have a short time to live, but that we waste a lot of it.', 'Seneca'],
+  ['Courage is not the absence of fear, but acting in spite of it.', 'Saying'],
+];
+function quoteFor(k = today()) { const n = Math.floor(parseYmd(k).getTime() / 86400000) + 7; const [q, a] = QUOTES[((n % QUOTES.length) + QUOTES.length) % QUOTES.length]; return { q, a }; }
+function quoteBlock(k = today(), big = false) {
+  const { q, a } = quoteFor(k);
+  return `<p class="${big ? 'quote' : 'small'}" style="${big ? '' : 'font-weight:600;letter-spacing:-.016em'}">“${esc(q)}”</p><p class="xs muted" style="margin-top:4px">${esc(a)}</p>`;
+}
+
 /* ============ scripture data: public-domain texts (BSB, KJV, WEB), extracted verbatim ============ */
 const SCRIPTURE_CATS = {"protection": "Protection", "fear": "Fear & anxiety", "strength": "Strength", "motivation": "Motivation", "discipline": "Discipline", "selfcontrol": "Self-control", "temptation": "Temptation", "wisdom": "Wisdom", "patience": "Patience", "purpose": "Success & purpose", "difficult": "Difficult seasons", "faith": "Faith"};
 const SCRIPTURE_FEELINGS = {"afraid": {"label": "Afraid", "refs": ["Isaiah 41:10", "Joshua 1:9", "Psalm 23:4", "Deuteronomy 31:8", "Psalm 56:3", "Psalm 91:1-2"]}, "weak": {"label": "Weak", "refs": ["Isaiah 40:29", "2 Corinthians 12:9", "Isaiah 40:31", "Psalm 73:26", "Philippians 4:13"]}, "tempted": {"label": "Tempted", "refs": ["1 Corinthians 10:13", "James 4:7", "Titus 2:11-12", "Matthew 26:41", "Hebrews 4:15-16", "2 Timothy 2:22"]}, "unmotivated": {"label": "Unmotivated", "refs": ["Galatians 6:9", "Colossians 3:23", "Joshua 1:9", "Philippians 3:13-14", "1 Corinthians 15:58"]}, "overwhelmed": {"label": "Overwhelmed", "refs": ["Matthew 11:28-30", "Philippians 4:6-7", "Isaiah 26:3", "1 Peter 5:7", "Psalm 46:10", "John 14:27"]}, "lost": {"label": "Lost", "refs": ["Proverbs 3:5-6", "Psalm 119:105", "James 1:5", "Psalm 32:8", "Proverbs 16:9"]}, "discouraged": {"label": "Discouraged after a setback", "refs": ["Romans 8:1", "Proverbs 24:16", "Lamentations 3:22-23", "Micah 7:8", "1 John 1:9"]}, "anxious": {"label": "Anxious", "refs": ["Philippians 4:6-7", "1 Peter 5:7", "Matthew 6:34", "Psalm 56:3", "John 14:27"]}};
@@ -3720,12 +3759,12 @@ on('verse-save', (el) => {
 
 /* ---------- home card ---------- */
 function homeVerseCard() {
-  if (!scriptureOn()) return `<div class="card" style="margin-top:12px"><p class="quote">${lineFor(today())}</p></div>`;
+  if (!scriptureOn()) return `<div class="card" style="margin-top:12px"><p class="xs muted" style="margin-bottom:8px">Quote of the day</p>${quoteBlock(today(), true)}</div>`;
   const v = dailyVerse();
   return `<div class="card" style="margin-top:12px">
     <div class="row between" style="margin-bottom:12px"><p class="eyebrow">Today's verse · ${esc(SCRIPTURE_CATS[v.cats[0]])}</p><button class="link" data-action="go-scripture">Scripture</button></div>
     ${verseBlock(v, { big: true })}
-    <p class="xs muted" style="margin-top:14px">${lineFor(today())}</p>
+    <div class="divider"></div><p class="xs muted" style="margin-bottom:6px">Quote of the day</p>${quoteBlock(today())}
   </div>`;
 }
 on('go-scripture', (el) => { closeAllSheets(); closeFull(); ROUTE.tab = 'scripture'; if (el && el.dataset.sub) ROUTE.sub.scripture = el.dataset.sub; render(true); window.scrollTo(0, 0); });
@@ -3882,6 +3921,7 @@ function writeSummary() {
         moved: moveMinutes() >= (S.profile.exerciseMins || 15), focusMin: Math.round(focusMinutes(today())), focusTarget: focusTarget(),
         scripture: scriptureOn(), discreet: !!(S.scripture && S.scripture.discreet),
         verse: v && !S.scripture.discreet ? { t: shortText(vText(v), 170), r: v.ref } : null,
+        quote: quoteFor(),
       };
       const o = indexedDB.open('reclaim-sw', 1);
       o.onupgradeneeded = () => o.result.createObjectStore('kv');

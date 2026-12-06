@@ -1,14 +1,15 @@
 name: Reminders
 on:
   schedule:
-    # Every hour, 05:05–22:05 UTC. The script sends only at the hours in push/config.json (London time).
-    - cron: '7 5-22 * * *'
+    # GitHub often skips scheduled runs, so check every 10 minutes. Each notification is due for
+    # 90 minutes after its time (push/config.json, London time) and is sent once per day.
+    - cron: '*/10 5-23 * * *'
   workflow_dispatch:
     inputs:
       slot:
-        description: 'Send now: test, morning, midday, afternoon, evening or night'
-        required: true
-        default: 'test'
+        description: 'auto (whatever is due), or send now: test, morning, midday, afternoon, evening, night'
+        required: false
+        default: 'auto'
 permissions:
   contents: read
 concurrency:
@@ -20,11 +21,30 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: due
+        run: node push/slot.mjs
+        env:
+          SLOT: ${{ github.event.inputs.slot }}
+      - id: seen
+        if: steps.due.outputs.slot != ''
+        uses: actions/cache/restore@v4
         with:
-          node-version: 20
-      - run: npm install --prefix push --no-audit --no-fund --silent
-      - run: node push/send.mjs
+          path: push/.sent
+          key: ${{ steps.due.outputs.key }}
+          lookup-only: true
+      - if: steps.due.outputs.slot != '' && steps.seen.outputs.cache-hit == 'true'
+        run: echo "Already sent ${{ steps.due.outputs.slot }} today."
+      - id: send
+        if: steps.due.outputs.slot != '' && steps.seen.outputs.cache-hit != 'true'
+        run: |
+          npm install --prefix push --no-audit --no-fund --silent
+          node push/send.mjs
+          mkdir -p push/.sent && date -u > push/.sent/stamp
         env:
           PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
-          SLOT: ${{ github.event.inputs.slot }}
+          SLOT: ${{ steps.due.outputs.slot }}
+      - if: steps.send.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: push/.sent
+          key: ${{ steps.due.outputs.key }}

@@ -6,13 +6,8 @@ import { readFileSync } from 'node:fs';
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
 const { PUSH_SUBSCRIPTION, SLOT, DRY_RUN } = process.env;
 
-function currentSlot(now = new Date()) {
-  const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: cfg.timezone }).format(now);
-  return cfg.schedule[hour] || null;
-}
-
-const slot = (SLOT && SLOT.trim()) || currentSlot();
-if (!slot) { console.log('No reminder scheduled this hour.'); process.exit(0); }
+const slot = (SLOT || '').trim();
+if (!slot) { console.log('Nothing due.'); process.exit(0); }
 if (!PUSH_SUBSCRIPTION) { console.log('Not set up yet: add the PUSH_SUBSCRIPTION repository secret (setup code from RECLAIM).'); process.exit(0); }
 
 let devices;
