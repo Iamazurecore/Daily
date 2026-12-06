@@ -327,13 +327,37 @@ details>summary::-webkit-details-marker{display:none}
 
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
 
+/* ---------- flame streak ---------- */
+.flame{display:block;flex:none;overflow:visible}
+.flame.out{color:rgba(255,255,255,.28)}
+.flame.dim{margin-bottom:6px}
+.flame.lit .f-out{transform-origin:50% 92%;animation:flick 1.8s ease-in-out infinite}
+.flame.lit .f-in{transform-origin:50% 95%;animation:flick2 1.1s ease-in-out infinite}
+.flame.glow{filter:drop-shadow(0 0 14px rgba(255,122,0,.55)) drop-shadow(0 0 3px rgba(255,179,64,.6));margin-bottom:6px}
+@keyframes flick{0%,100%{transform:scale(1,1) skewX(0)}25%{transform:scale(.97,1.04) skewX(-1.5deg)}50%{transform:scale(1.02,.97) skewX(1deg)}75%{transform:scale(.98,1.03) skewX(1.5deg)}}
+@keyframes flick2{0%,100%{transform:scale(1,1)}50%{transform:scale(.92,1.1) translateY(-.3px)}}
+.week-dots .flame.mini{margin:-0 0 0;filter:drop-shadow(0 0 4px rgba(255,122,0,.5))}
+.celebrate{position:fixed;inset:0;z-index:95;display:grid;place-items:center;background:radial-gradient(60% 45% at 50% 40%,rgba(255,110,0,.22),rgba(0,0,0,.92) 70%),rgba(0,0,0,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);animation:fade .35s both;text-align:center;padding:24px}
+.celebrate.out{animation:fadeOut .3s both}
+@keyframes fadeOut{to{opacity:0}}
+.cel-inner{display:flex;flex-direction:column;align-items:center;color:#fff}
+.cel-flame{position:relative;width:150px;height:150px}
+.flame.ignite{animation:ignite 1s var(--spring) both .15s}
+@keyframes ignite{0%{transform:scale(0) translateY(40px);opacity:0}60%{transform:scale(1.15);opacity:1}100%{transform:scale(1)}}
+.sparks i{position:absolute;left:50%;top:58%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#ffb340;opacity:0;animation:spark var(--t) var(--out) .55s both}
+@keyframes spark{0%{opacity:1;transform:rotate(var(--a)) translateY(0) scale(1)}100%{opacity:0;transform:rotate(var(--a)) translateY(calc(var(--d) * -1)) scale(.3)}}
+.cel-num{font-size:96px;margin-top:8px;transition:transform .5s var(--spring)}
+.cel-num.bump{animation:bump .6s var(--spring)}
+@keyframes bump{0%{transform:translateY(24px) scale(.7);opacity:0}100%{transform:none;opacity:1}}
+.cel-sub{font-size:22px;font-weight:650;letter-spacing:-.02em;margin-top:-4px;color:#ffb340}
+
 </style>
 </head>
 <body>
 <div id="app" aria-live="polite"></div>
 <noscript><p style="padding:24px;color:#aaa">RECLAIM needs JavaScript enabled.</p></noscript>
 <script>
-const PUSH_CFG = {"repo": "Iamazurecore/Daily", "schedule": {"07": "morning", "12": "midday", "17": "afternoon", "20": "evening", "22": "night"}, "timezone": "Europe/London"};
+const PUSH_CFG = {"repo": "Iamazurecore/Daily", "schedule": {"07": "morning", "12": "midday", "17": "afternoon", "20": "evening", "21": "lastcall", "22": "night"}, "timezone": "Europe/London"};
 /* ============ core: utils, dates, store, ui primitives ============ */
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
@@ -364,7 +388,7 @@ const fromMin = (m) => { m = ((Math.round(m) % 1440) + 1440) % 1440; return `${p
 const fmtClock = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); };
 const mmss = (sec) => { sec = Math.max(0, Math.round(sec)); return `${pad(Math.floor(sec / 60))}:${pad(sec % 60)}`; };
 const fmtMins = (m) => { m = Math.round(m || 0); if (m < 60) return `${m}m`; const h = Math.floor(m / 60), r = m % 60; return r ? `${h}h ${r}m` : `${h}h`; };
-const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
 const weekStart = (s = today()) => { const d = parseYmd(s); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return ymd(d); };
 
 /* ---------- state ---------- */
@@ -412,7 +436,7 @@ function defaults() {
       scr_evening: { on: false, time: '21:30', text: 'A verse for reflection' },
     },
     fired: {},
-    streak: { mode: 'strict' },
+    streak: { mode: 'strict', since: today() },
     push: { enabled: false, sub: '', at: 0 },
     scripture: { enabled: true, translation: 'BSB', extVersion: 'NIV', discreet: false, favs: {}, shown: {} },
   };
@@ -427,6 +451,7 @@ function migrate(s) {
   out.challenge = { ...d.challenge, ...(s.challenge || {}) };
   out.scripture = { ...d.scripture, ...(s.scripture || {}) };
   out.streak = { ...d.streak, ...(s.streak || {}) };
+  if (!s.streak || !s.streak.since) out.streak.since = today();
   out.push = { ...d.push, ...(s.push || {}) };
   out.scripture.favs ||= {}; out.scripture.shown ||= {};
   out.notify = { ...d.notify };
@@ -833,18 +858,29 @@ function nextScheduleItem() {
 
 /* ---------- streak: strict by default (every commitment, every day) ---------- */
 const streakThreshold = () => (S.streak && S.streak.mode === 'standard') ? 0.8 : 1;
-const dayMeets = (k) => activeHabits().length > 0 && completion(k) >= streakThreshold() - 1e-9;
+const CHECKIN_DEADLINE = 22 * 60; // 10pm local
+const checkinOn = (k) => { const d = peekDay(k); return d && d.checkin ? d.checkin : null; };
+const minutesOf = (ts) => { const d = new Date(ts); return d.getHours() * 60 + d.getMinutes(); };
+const checkinOnTime = (k) => { const c = checkinOn(k); return !!c && ymd(c.ts) === k && minutesOf(c.ts) < CHECKIN_DEADLINE; };
+const commitmentsMet = (k) => activeHabits().length > 0 && completion(k) >= streakThreshold() - 1e-9;
+/* From the day check-ins began: a day counts only with an on-time check-in AND the commitment rule met.
+   Days before that use the commitment rule alone, so existing history isn't rewritten. */
+const dayMeets = (k) => (S.streak && S.streak.since && k >= S.streak.since) ? (checkinOnTime(k) && commitmentsMet(k)) : commitmentsMet(k);
+const deadlinePassed = () => nowMin() >= CHECKIN_DEADLINE;
 function streakStats() {
   const t = today(), start = S.profile.startDate, th = streakThreshold();
   let prior = 0; for (let k = addDays(t, -1); k >= start; k = addDays(k, -1)) { if (dayMeets(k)) prior++; else break; }
-  const todayMet = dayMeets(t), current = prior + (todayMet ? 1 : 0);
+  const todayMet = dayMeets(t), checkedIn = !!checkinOn(t), missedToday = !todayMet && deadlinePassed();
+  const current = missedToday ? 0 : prior + (todayMet ? 1 : 0);
   let best = 0, run = 0, met = 0; const n = Math.max(0, daysBetween(start, t));
-  for (let i = 0; i <= n; i++) { const k = addDays(start, i); if (dayMeets(k)) { run++; met++; best = Math.max(best, run); } else if (k !== t) run = 0; }
+  for (let i = 0; i <= n; i++) { const k = addDays(start, i); if (dayMeets(k)) { run++; met++; best = Math.max(best, run); } else if (k !== t || missedToday) run = 0; }
   const y = addDays(t, -1); let lost = 0;
   if (y >= start && !dayMeets(y)) { for (let k = addDays(y, -1); k >= start; k = addDays(k, -1)) { if (dayMeets(k)) lost++; else break; } }
+  if (missedToday) lost = prior;
   const hs = activeHabits(), done = hs.filter(h => isDone(t, h.id)).length, need = Math.ceil(hs.length * th - 1e-9);
-  return { current, prior, best, todayMet, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
+  return { current, prior, best, todayMet, checkedIn, missedToday, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
 }
+function untilDeadline() { const mins = Math.max(0, CHECKIN_DEADLINE - nowMin()); return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`; }
 function untilMidnight() { const d = new Date(), m = new Date(d); m.setHours(24, 0, 0, 0); const mins = Math.max(0, Math.round((m - d) / 60000)); return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`; }
 
 /* ============ on-device coach: pattern rules over recorded data only ============ */
@@ -1004,23 +1040,93 @@ function moveMinutes(k = today()) {
   const d = peekDay(k) || {}, wk = S.workouts.find(w => w.date === k && !w.rest);
   return (wk ? wk.minutes || 0 : 0) + Number(d.walk || 0) + (d.mobility ? 5 : 0);
 }
+let FLAME_N = 0;
+function flame(size = 56, lit = true, extra = '') {
+  const id = 'fl' + (FLAME_N++);
+  return `<svg class="flame ${lit ? 'lit' : 'out'} ${extra}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">
+    <defs><linearGradient id="${id}a" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff3b30"/><stop offset=".55" stop-color="#ff7a00"/><stop offset="1" stop-color="#ffb340"/></linearGradient>
+    <linearGradient id="${id}b" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff9f0a"/><stop offset="1" stop-color="#ffe066"/></linearGradient></defs>
+    <path class="f-out" fill="${lit ? `url(#${id}a)` : 'currentColor'}" d="M12 1.5c.6 2.9 2.4 4.6 3.9 6.3 1.6 1.8 3.1 3.8 3.1 6.7A7 7 0 0 1 5 14.5c0-2.4 1-4.3 2.6-5.9.1 1.6.8 2.8 2 3.4-.4-3.9.6-7.6 2.4-10.5z"/>
+    ${lit ? `<path class="f-in" fill="url(#${id}b)" d="M12 10.6c.4 1.5 1.5 2.4 2.3 3.3.7.8 1.1 1.7 1.1 2.8a3.4 3.4 0 0 1-6.8 0c0-1.4.7-2.5 1.6-3.4.1.7.5 1.2 1 1.4-.2-1.6.2-3 .8-4.1z"/>` : ''}
+  </svg>`;
+}
 function weekDots() {
-  return lastNDays(7).map(k => `<span><i class="${dayMeets(k) ? 'on' : ''} ${k === today() ? 'today' : ''}"></i>${dow(k)}</span>`).join('');
+  return lastNDays(7).map(k => { const on_ = dayMeets(k); return `<span>${on_ ? flame(22, true, 'mini') : `<i class="${k === today() ? 'today' : ''}"></i>`}${dow(k)}</span>`; }).join('');
 }
 function streakHero() {
-  const st = streakStats();
-  const status = st.todayMet ? 'Today is secured. The streak continues.'
-    : st.lost > 0 && st.prior === 0 ? `Your ${plural(st.lost, 'day')} streak ended yesterday. Today is day one.`
-    : st.total ? `${plural(st.left, 'commitment')} left to keep it ${st.prior ? 'alive' : 'going'}.` : 'Add commitments to start a streak.';
+  const st = streakStats(), ci = checkinOn(today());
+  const status = st.todayMet ? `Checked in at ${fmtTime(ci.ts)}. Today is secured.`
+    : st.missedToday ? (st.lost ? `Missed tonight's check-in. Your ${st.lost}-day streak has reset.` : 'Missed tonight’s check-in. Tomorrow is a fresh start.')
+    : st.checkedIn ? `Checked in, but ${plural(st.left, 'commitment')} still open. Tick them to count today.`
+    : st.lost > 0 && st.prior === 0 ? `Your ${st.lost}-day streak ended. Check in tonight to start again.`
+    : 'Check in before 10pm to keep your streak.';
+  const cta = !st.todayMet && !st.missedToday ? `<button class="btn btn-white btn-block" style="margin-top:16px" data-action="checkin">${st.checkedIn ? 'Update check-in' : 'Check in'}</button>` : '';
   return `<div class="hero press" role="button" tabindex="0" data-action="streak-info" aria-label="Streak details">
     <div class="row between"><span class="pill">${st.mode === 'strict' ? 'Strict streak' : 'Streak'}</span><span class="xs muted">Best ${st.best}</span></div>
-    <div class="row" style="align-items:flex-end;gap:8px;margin:16px 0 6px"><span class="mega" data-count="${st.current}">${st.current}</span><span style="font-size:20px;font-weight:600;margin-bottom:7px">${st.current === 1 ? 'day' : 'days'}</span></div>
-    <p class="small" style="color:rgba(255,255,255,.86)">${status}</p>
+    <div class="row" style="align-items:flex-end;gap:6px;margin:14px 0 6px">${flame(64, st.todayMet, st.todayMet ? 'glow' : 'dim')}<span class="mega" data-count="${st.current}">${st.current}</span><span style="font-size:20px;font-weight:600;margin-bottom:7px">${st.current === 1 ? 'day' : 'days'}</span></div>
+    <p class="small" style="color:rgba(255,255,255,.88)">${status}</p>
+    ${cta}
     <div style="margin:16px 0 8px">${bar(st.total ? st.done / st.total : 0)}</div>
-    <div class="row between xs" style="color:rgba(255,255,255,.8)"><span>${st.done} of ${st.total} today</span><span class="num" data-countdown>${st.todayMet ? 'Done' : untilMidnight() + ' left'}</span></div>
+    <div class="row between xs" style="color:rgba(255,255,255,.8)"><span>${st.done} of ${st.total} today</span><span class="num" data-countdown>${st.todayMet ? 'Done' : st.missedToday ? 'Closed' : untilDeadline() + ' to 10pm'}</span></div>
     <div class="week-dots" style="margin-top:16px;justify-content:space-between">${weekDots()}</div>
   </div>`;
 }
+
+/* ---------- daily check-in (required by 10pm) ---------- */
+on('checkin', () => {
+  closeAllSheets();
+  const k = today(), d = day(k), hs = activeHabits(), prev = d.checkin || {};
+  const sh = openSheet(`${sheetHead('Daily check-in', 'Before 10pm. Be honest. It’s your streak.')}
+    <p class="label" style="margin:0 4px 8px">Did you stay porn-free today?</p>
+    ${chipGroup('ci-porn', [['yes', 'Yes'], ['no', 'No']], prev.porn ? [prev.porn] : (isDone(k, 'porn') ? ['yes'] : []))}
+    <div class="row between" style="margin:20px 4px 8px"><p class="label" style="margin:0">Commitments</p><button class="link" data-action="ci-all">All done</button></div>
+    <div class="list" id="ci-list">${hs.map(h => `<button class="li habit" role="checkbox" aria-checked="${isDone(k, h.id)}" data-ci="${h.id}"><span class="check">${icon('check', 15, 'stroke="#fff" stroke-width="2.6"')}</span><span class="grow"><p class="habit-title">${esc(habitTitle(h))}</p></span></button>`).join('')}</div>
+    <p class="label" style="margin:20px 4px 8px">Rate today</p>
+    ${chipGroup('ci-rate', ['1', '2', '3', '4', '5'], prev.rating ? [String(prev.rating)] : [])}
+    <label class="field" style="margin-top:18px"><span>How did today go? (required)</span><textarea class="input" id="ci-note" rows="3" maxlength="1500" placeholder="What went well, what was hard, what you'll adjust tomorrow">${esc(prev.note || d.reflection || '')}</textarea></label>
+    <p class="err" id="ci-err" hidden></p>
+    <button class="btn btn-accent btn-block" data-action="ci-submit">Check in</button>`);
+  sh.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ci]'); if (!b) return;
+    const v = b.getAttribute('aria-checked') !== 'true'; b.setAttribute('aria-checked', v); haptic(8);
+    const ck = b.querySelector('.check'); if (v && ck) { ck.classList.remove('pop'); void ck.offsetWidth; ck.classList.add('pop'); }
+    if (b.dataset.ci === 'porn') $$('[data-chips="ci-porn"] .chip', sh).forEach(c => c.setAttribute('aria-pressed', c.dataset.v === (v ? 'yes' : 'no')));
+  });
+  sh.addEventListener('chipchange', (e) => {
+    if (!e.target.closest('[data-chips="ci-porn"]')) return;
+    const yes = chipValue(sh, 'ci-porn') === 'yes', pb = sh.querySelector('[data-ci="porn"]'); if (pb) pb.setAttribute('aria-checked', yes);
+  });
+});
+on('ci-all', () => { const sh = topSheet(); $$('[data-ci]', sh).forEach(b => b.setAttribute('aria-checked', 'true')); $$('[data-chips="ci-porn"] .chip', sh).forEach(c => c.setAttribute('aria-pressed', c.dataset.v === 'yes')); haptic(14); });
+on('ci-submit', () => {
+  const sh = topSheet(), err = $('#ci-err', sh), porn = chipValue(sh, 'ci-porn'), note = $('#ci-note', sh).value.trim();
+  if (!porn) { err.textContent = 'Answer the porn-free question honestly.'; err.hidden = false; return; }
+  if (note.length < 8) { err.textContent = 'Write at least a sentence about your day. It’s required.'; err.hidden = false; return; }
+  const k = today(), d = day(k), before = streakStats();
+  $$('[data-ci]', sh).forEach(b => { const v = b.getAttribute('aria-checked') === 'true'; d.habits[b.dataset.ci] = v; if (!v) d.auto[b.dataset.ci] = false; });
+  if (porn === 'no') { d.habits.porn = false; d.auto.porn = false; }
+  d.checkin = { ts: Date.now(), porn, rating: Number(chipValue(sh, 'ci-rate') || 0), note };
+  d.reflection = note; save(true); closeAllSheets();
+  const after = streakStats();
+  if (after.todayMet) celebrate(before.current, after.current);
+  else { render(); toast(deadlinePassed() ? 'Saved, but it’s past 10pm. Today doesn’t count toward the streak.' : `Saved. ${plural(after.left, 'commitment')} still open, so today doesn't count yet.`, 4200); }
+  if (porn === 'no' && !S.relapses.some(r => r.kind === 'porn' && ymd(r.ts) === k)) setTimeout(() => openRelapse('porn'), after.todayMet ? 3400 : 600);
+});
+function celebrate(from, to) {
+  const sparks = Array.from({ length: 14 }, (_, i) => `<i style="--a:${i * (360 / 14)}deg;--d:${70 + (i % 3) * 22}px;--t:${.7 + (i % 4) * .12}s"></i>`).join('');
+  const el = document.createElement('div'); el.className = 'celebrate'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Streak updated');
+  el.innerHTML = `<div class="cel-inner"><div class="cel-flame"><div class="sparks">${sparks}</div>${flame(150, true, 'ignite glow')}</div>
+    <p class="mega cel-num">${from}</p><p class="cel-sub">${to === 1 ? 'day streak' : 'day streak'}</p>
+    <p class="small muted" style="margin-top:10px">${to === 1 ? 'Day one. Come back tomorrow before 10pm.' : `Day ${to} secured. See you tomorrow before 10pm.`}</p>
+    <button class="btn btn-white" style="margin-top:28px;min-width:180px" data-action="cel-close">Continue</button></div>`;
+  document.body.appendChild(el);
+  if (navigator.vibrate) try { navigator.vibrate([20, 60, 30]); } catch { }
+  const num = el.querySelector('.cel-num');
+  setTimeout(() => { num.classList.add('bump'); num.textContent = String(to); }, 900);
+  const close = () => { el.classList.add('out'); setTimeout(() => { el.remove(); render(true); }, 300); };
+  el._close = close; setTimeout(() => { if (document.body.contains(el)) close(); }, 6000);
+}
+on('cel-close', (b) => { const el = b.closest('.celebrate'); if (el && el._close) el._close(); });
 function bentoTile({ action, tab, label, value, sub, p, icon: ic }) {
   return `<div class="tile press" role="button" tabindex="0" data-action="${action}" ${tab ? `data-tab="${tab}"` : ''}>
     <div class="tile-top"><span class="tile-ico">${icon(ic, 17)}</span>${p == null ? '' : ring(p, 34, 4.5, null)}</div>
@@ -1115,8 +1221,8 @@ on('streak-info', () => {
     <p class="label" style="margin:20px 4px 8px">Rules</p>
     <div class="seg" style="margin-bottom:10px"><button aria-selected="${st.mode === 'strict'}" data-action="streak-mode" data-v="strict">Strict</button><button aria-selected="${st.mode !== 'strict'}" data-action="streak-mode" data-v="standard">Standard</button></div>
     <div class="notice">${st.mode === 'strict'
-      ? '<b>Strict.</b> The day only counts if every commitment is ticked before midnight. Miss one and the streak resets to zero. Past days can’t be edited afterwards, so the number is always honest. Your best streak and full history are never erased.'
-      : '<b>Standard.</b> The day counts if you complete at least 80% of your commitments. It’s more forgiving, but the reset is still real.'}</div>`);
+      ? '<b>Strict.</b> Each day you must check in before <b>10pm</b>: answer honestly, write how the day went, and have every commitment ticked. Miss the check-in or a commitment and the streak resets to zero. Your best streak and full history are never erased.'
+      : '<b>Standard.</b> Check in before <b>10pm</b> with at least 80% of commitments done. More forgiving, but missing the check-in still resets the streak.'}</div>`);
   enhanceSegs(sh);
 });
 on('streak-mode', async (el) => {
@@ -3890,7 +3996,7 @@ function scriptureNotifyText(key) {
    The phone subscribes with a public VAPID key. A scheduled GitHub Action sends a tiny
    "slot" ping (e.g. {slot:"midday"}) at set times. The service worker then builds the
    message on the phone from a small local summary, so no personal data leaves the device. */
-const SLOT_LABELS = { morning: 'Morning verse', midday: 'Midday check-in', afternoon: 'Move & focus nudge', evening: 'Evening check-in', night: 'Wind down' };
+const SLOT_LABELS = { morning: 'Morning verse', midday: 'Midday check-in', afternoon: 'Move & focus nudge', evening: 'Check-in reminder', lastcall: 'Last call: 1 hour to check in', night: 'Wind down' };
 let SW_REG = null;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
@@ -3917,7 +4023,7 @@ function writeSummary() {
     try {
       const st = streakStats(), v = scriptureOn() ? dailyVerse() : null;
       const summary = {
-        date: today(), name: S.profile.name || '', streak: st.current, prior: st.prior, best: st.best, done: st.done, total: st.total, left: st.left, todayMet: st.todayMet,
+        date: today(), name: S.profile.name || '', checkedIn: st.todayMet, missed: st.missedToday, streak: st.current, prior: st.prior, best: st.best, done: st.done, total: st.total, left: st.left, todayMet: st.todayMet,
         moved: moveMinutes() >= (S.profile.exerciseMins || 15), focusMin: Math.round(focusMinutes(today())), focusTarget: focusTarget(),
         scripture: scriptureOn(), discreet: !!(S.scripture && S.scripture.discreet),
         verse: v && !S.scripture.discreet ? { t: shortText(vText(v), 170), r: v.ref } : null,
@@ -4190,7 +4296,7 @@ function boot() {
   if (META.pin && !rawIsEncrypted()) { META.pin = false; saveMeta(); }
   loadPlain(); boot2();
 }
-setInterval(() => { const cd = $('[data-countdown]'); if (cd && cd.textContent !== 'Done') cd.textContent = untilMidnight() + ' left'; }, 30000);
+setInterval(() => { const cd = $('[data-countdown]'); if (cd && cd.textContent !== 'Done' && cd.textContent !== 'Closed') { if (deadlinePassed()) render(); else cd.textContent = untilDeadline() + ' to 10pm'; } }, 30000);
 setInterval(() => { checkNotifications(); if (today() !== LAST_DAY) { LAST_DAY = today(); if (!SESS && !INT && !WK) render(); } }, 20000);
 window.addEventListener('error', (e) => console.error('RECLAIM error:', e.message));
 document.addEventListener('DOMContentLoaded', boot);

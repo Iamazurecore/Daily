@@ -12,9 +12,10 @@ export function londonParts(now = new Date()) {
 }
 export function dueSlot(now = new Date()) {
   const { date, minutes } = londonParts(now);
-  for (const [hour, slot] of Object.entries(cfg.schedule)) {
-    const start = Number(hour) * 60;
-    if (minutes >= start && minutes < start + WINDOW_MIN) return { slot, key: `sent-${date}-${slot}` };
+  const slots = Object.entries(cfg.schedule).map(([h, slot]) => [Number(h) * 60, slot]).sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < slots.length; i++) {
+    const [start, slot] = slots[i], end = Math.min(start + WINDOW_MIN, i + 1 < slots.length ? slots[i + 1][0] : 24 * 60);
+    if (minutes >= start && minutes < end) return { slot, key: `sent-${date}-${slot}` };
   }
   return null;
 }
