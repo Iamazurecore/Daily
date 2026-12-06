@@ -3,7 +3,7 @@ on:
   schedule:
     # GitHub often skips scheduled runs, so check every 10 minutes. Each notification is due for
     # 90 minutes after its time (push/config.json, London time) and is sent once per day.
-    - cron: '*/10 5-23 * * *'
+    - cron: '*/10 6-23 * * *'
   workflow_dispatch:
     inputs:
       slot:
