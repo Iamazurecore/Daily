@@ -2085,6 +2085,8 @@ on('wk-log-save', () => {
 
 /* ---------- guided workout: preview → exercise (demo + timer) → rest → summary ---------- */
 let WK = null, WK_T = null;
+/* exactly one workout ticker at a time; each ticker only ever stops itself */
+function wkTicker(fn) { clearInterval(WK_T); const id = setInterval(() => fn(id), 250); WK_T = id; }
 on('workout-start', () => startWorkout(false));
 on('mini-workout', () => startWorkout(true));
 function startWorkout(mini) {
@@ -2149,11 +2151,11 @@ function renderExercise() {
     <button class="btn btn-accent btn-block" style="margin-top:18px;height:56px;font-size:18px" data-action="wk-done">${WK.idx === n - 1 && !(strength && WK.round < WK.rounds && isLastStrength()) ? 'Finish' : 'Next'} ${icon('chev', 18)}</button>
     <div class="grid2" style="margin-top:8px"><button class="btn btn-quiet btn-sm" data-action="wk-skip" data-why="discomfort">Skip: discomfort</button><button class="btn btn-quiet btn-sm" data-action="wk-skip" data-why="skip">Skip</button></div>`);
   const f = $('.full'); f.addEventListener('chipchange', () => { it.mod = chipValue(f, 'mod'); S.fitness.mods[it.id] = it.mod; save(); });
-  WK_T = setInterval(tickEx, 250); tickEx();
+  wkTicker(tickEx); tickEx();
 }
 function isLastStrength() { const idx = WK.items.map((x, i) => isRoundEx(x.id) ? i : -1).filter(i => i >= 0); return WK.idx === idx[idx.length - 1]; }
-function tickEx() {
-  if (!WK || WK.phase !== 'ex') return clearInterval(WK_T);
+function tickEx(id) {
+  if (!WK || WK.phase !== 'ex') { if (id) clearInterval(id); return; }
   const tm = WK.timer, el = timerElapsed(), t = $('#wk-time'); if (!t) return;
   if (tm.down) {
     const left = Math.max(0, tm.total - el); t.textContent = mmss(left);
@@ -2183,7 +2185,7 @@ function renderRest() {
       <div class="card tight" style="display:flex;align-items:center;gap:12px;margin-top:10px"><span class="ex-thumb">${exerciseAnim(nx.id, 70)}</span><div style="text-align:left"><p class="xs muted">Next up</p><p style="font-weight:600">${EXERCISES[nx.id].name}</p><p class="xs muted">${unitLabel(nx.id, nx.target)}</p></div></div>
     </div>
     <div class="grid2"><button class="btn btn-ghost" data-action="wk-rest-add">+10 s</button><button class="btn btn-accent" data-action="wk-rest-skip">Skip rest</button></div>`);
-  WK_T = setInterval(() => { if (!WK || WK.phase !== 'rest') return clearInterval(WK_T); const left = (WK.restEnd - Date.now()) / 1000, el = $('#wk-rest'); if (el) el.textContent = mmss(left); if (left <= 0) { haptic(40); WK.phase = 'ex'; renderWorkout(); } }, 250);
+  wkTicker((id) => { if (!WK || WK.phase !== 'rest') return clearInterval(id); const left = (WK.restEnd - Date.now()) / 1000, el = $('#wk-rest'); if (el) el.textContent = mmss(left); if (left <= 0) { haptic(40); WK.phase = 'ex'; renderWorkout(); } });
 }
 on('wk-rest-add', () => { WK.restEnd += 10000; haptic(6); });
 on('wk-rest-skip', () => { WK.phase = 'ex'; renderWorkout(); });
