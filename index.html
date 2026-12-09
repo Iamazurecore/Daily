@@ -431,6 +431,18 @@ details>summary::-webkit-details-marker{display:none}
   background:color-mix(in srgb,var(--surface-2) 92%,transparent);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:0 18px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);animation:toastIn .55s var(--spring) both}
 .rem-alert .grow{min-width:0}
 
+/* ---------- exercise library ---------- */
+.lib-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.lib-card{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:10px;border-radius:18px;background:var(--surface-2);text-align:left;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 2px 0 rgba(0,0,0,.4);transition:transform .28s var(--spring)}
+:root[data-theme="light"] .lib-card{background:#fff}
+.lib-card:active{transform:translateY(2px) scale(.98);box-shadow:none}
+.lib-card b{font-size:15px;font-weight:600;margin-top:6px}
+.lib-thumb{width:100%;height:auto;aspect-ratio:1.5;border-radius:12px}
+.lib-tag{margin-top:6px;display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--accent)}
+.lib-card.added .lib-tag{color:var(--muted)}
+.li > .grow{min-width:0;overflow-wrap:break-word;hyphens:auto}
+.li > .stepper{flex-shrink:0}
+
 </style>
 </head>
 <body>
@@ -491,7 +503,7 @@ function defaults() {
       pornGoal: 'abstain', pornLimit: 1, mbGoal: 'track', mbLimit: 2,
       baseline: { freq: '', screen: '', triggers: [] },
       wake: '07:00', sleep: '23:00', exerciseMins: 15, shiftEnd: '', goals: '',
-      haptics: true,
+      haptics: true, mbStrictV1: true,
     },
     habits: DEFAULT_HABITS.map((h, i) => ({ ...h, builtin: true, active: true, order: i })),
     days: {},
@@ -530,6 +542,7 @@ function migrate(s) {
   out.attention = { ...d.attention, ...(s.attention || {}) };
   out.challenge = { ...d.challenge, ...(s.challenge || {}) };
   out.scripture = { ...d.scripture, ...(s.scripture || {}) };
+  if (!(s.profile && s.profile.mbStrictV1)) { if (out.profile.mbGoal === 'track') out.profile.mbGoal = 'abstain'; out.profile.mbStrictV1 = true; }
   out.streak = { ...d.streak, ...(s.streak || {}) };
   if (!s.streak || !s.streak.since) out.streak.since = today();
   out.push = { ...d.push, ...(s.push || {}) };
@@ -744,22 +757,49 @@ on('sheet-close', () => closeSheet());
 
 /* ---------- recovery ---------- */
 const MILESTONES = [1, 3, 7, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365];
-function pornRelapseDays() { return [...new Set(S.relapses.filter(r => r.kind === 'porn').map(r => ymd(r.ts)))].sort(); }
+/* ---------- lapses: ONE source of truth for clean days, porn-free counts and the streak ----------
+   A day is "dirty" if, for that day, you logged pornography (setback log, check-in, interrupt or journal),
+   or masturbation when your goal counts it. Logs made before 4am belong to the previous day. */
+function logDay(ts) { const d = new Date(ts); if (d.getHours() * 60 + d.getMinutes() < 4 * 60) d.setDate(d.getDate() - 1); return ymd(d); }
+const mbCounts = () => S.profile.mbGoal === 'abstain' || S.profile.mbGoal === 'limit';
+function lapses(k) {
+  const d = peekDay(k), ci = d && d.checkin ? d.checkin : null;
+  const porn = S.relapses.some(r => r.kind === 'porn' && logDay(r.ts) === k) || !!(ci && ci.porn === 'no');
+  const mbLogged = S.mbLog.some(m => logDay(m.ts) === k) || !!(ci && ci.mb === 'yes');
+  let mb = false;
+  if (mbLogged && S.profile.mbGoal === 'abstain') mb = true;
+  if (mbLogged && S.profile.mbGoal === 'limit') { const ws = weekStart(k); mb = S.mbLog.filter(m => { const x = logDay(m.ts); return x >= ws && x <= k; }).length > S.profile.mbLimit; }
+  return { porn, mb, dirty: porn || mb };
+}
+function pornRelapseDays() { const out = []; for (let k = S.profile.startDate; k <= today(); k = addDays(k, 1)) if (lapses(k).porn) out.push(k); return out; }
 function recoveryStats() {
-  const start = S.profile.startDate, t = today();
-  const rel = pornRelapseDays();
-  const last = rel.length ? rel[rel.length - 1] : null;
-  const streakStart = last ? addDays(last, 1) : start;
-  const current = Math.max(0, daysBetween(streakStart, t));
-  const elapsed = Math.max(0, daysBetween(start, t));
-  const relSet = new Set(rel);
-  let best = 0, run = 0, cleanDays = 0;
-  for (let i = 0; i < elapsed; i++) { const k = addDays(start, i); if (relSet.has(k)) run = 0; else { run++; cleanDays++; best = Math.max(best, run); } }
-  best = Math.max(best, current);
+  const start = S.profile.startDate, t = checkinDay(), lt = lapses(t), ci = checkinOn(t);
+  const last = (ci || lt.dirty) ? t : addDays(t, -1); // today counts once it's checked in or has a log
+  let run = 0, best = 0, cleanDays = 0, elapsed = 0, lastDirty = null;
+  for (let k = start; k <= last; k = addDays(k, 1)) { elapsed++; if (lapses(k).dirty) { run = 0; lastDirty = k; } else { run++; cleanDays++; best = Math.max(best, run); } }
+  const current = lt.dirty ? 0 : run;
   const next = MILESTONES.find(m => m > current) || null;
-  const weekPorn = S.relapses.filter(r => r.kind === 'porn' && ymd(r.ts) >= weekStart()).length;
-  const weekMb = S.mbLog.filter(r => ymd(r.ts) >= weekStart()).length;
-  return { current, best, cleanDays, elapsed, next, reached: MILESTONES.filter(m => m <= best), relapseCount: rel.length, weekPorn, weekMb, last };
+  const ws = weekStart();
+  const weekPorn = S.relapses.filter(r => r.kind === 'porn' && logDay(r.ts) >= ws).length;
+  const weekMb = S.mbLog.filter(r => logDay(r.ts) >= ws).length;
+  return { current, best, cleanDays, elapsed, next, reached: MILESTONES.filter(m => m <= best), relapseCount: pornRelapseDays().length, weekPorn, weekMb, last: lastDirty, todayDirty: lt.dirty, includesMb: mbCounts() };
+}
+/* record a lapse immediately (the reflection afterwards is optional) */
+function recordLapse(kind, k = checkinDay(), source = 'manual') {
+  const d = day(k);
+  if (kind === 'porn') {
+    let r = source === 'checkin' ? S.relapses.find(x => x.kind === 'porn' && x.source === 'checkin' && logDay(x.ts) === k) : null;
+    if (!r) { r = { id: uid(), ts: Date.now(), kind: 'porn', source }; S.relapses.push(r); }
+    d.habits.porn = false; d.auto.porn = false; return r;
+  }
+  let m = source === 'checkin' ? S.mbLog.find(x => x.source === 'checkin' && logDay(x.ts) === k) : null;
+  if (!m) { m = { id: uid(), ts: Date.now(), source }; S.mbLog.push(m); }
+  if (lapses(k).mb) { d.habits.mb = false; d.auto.mb = false; }
+  return m;
+}
+function removeCheckinLapse(kind, k) {
+  if (kind === 'porn') S.relapses = S.relapses.filter(x => !(x.kind === 'porn' && x.source === 'checkin' && logDay(x.ts) === k));
+  else S.mbLog = S.mbLog.filter(x => !(x.source === 'checkin' && logDay(x.ts) === k));
 }
 const FEELINGS = ['Stressed', 'Bored', 'Lonely', 'Exhausted', 'Sexually stimulated', 'Anxious', 'Other'];
 function hourBucket(ts) { const h = new Date(ts).getHours(); if (h >= 23 || h < 3) return 'Late night (11pm–3am)'; if (h < 7) return 'Early hours (3–7am)'; if (h < 12) return 'Morning'; if (h < 17) return 'Afternoon'; if (h < 21) return 'Evening'; return 'Night (9–11pm)'; }
@@ -847,12 +887,33 @@ function sleepConsistency(n = 7) { const v = lastNDays(n).map(bedMin).filter(x =
 
 /* ---------- fitness ---------- */
 const EXERCISES = {
-  pushups: { name: 'Push-ups', unit: 'reps', how: 'Hands just wider than shoulders. Body in one straight line. Lower your chest with control, then press up. Breathe out as you push.', mods: { wall: 'Wall push-ups: hands on a wall, step feet back.', incline: 'Incline: hands on a counter or sturdy table.', knees: 'Knee push-ups: keep hips in line with shoulders.', standard: 'Standard push-ups on the floor.' } },
-  squats: { name: 'Bodyweight squats', unit: 'reps', how: 'Feet shoulder-width apart. Sit back as if to a chair, chest up, knees tracking over toes. Stand tall and squeeze glutes.', mods: { chair: 'Chair squats: lower until you touch a chair, then stand.', standard: 'Standard bodyweight squats.' } },
-  plank: { name: 'Plank', unit: 'sec', timed: true, how: 'Forearms under shoulders. Body straight from head to heels. Breathe steadily. Don\'t let hips sag.', mods: { knees: 'Knee plank: knees down, hips in line.', wall: 'Wall plank: forearms on a wall, lean in.', standard: 'Standard forearm plank.' } },
-  walk: { name: 'Walking', unit: 'min', timed: true, how: 'Easy, brisk pace. Shoulders relaxed and down. Outside if you can — it doubles as a reset.' },
-  stretch: { name: 'Gentle stretching', unit: 'min', timed: true, how: 'Slow neck tilts, shoulder rolls, chest-opener in a doorway, hamstring reach. Mild tension only, never pain.' },
+  pushups: { name: 'Push-ups', cat: 'Strength', unit: 'reps', def: 8, how: 'Hands just wider than shoulders. Body in one straight line. Lower your chest with control, then press up. Breathe out as you push.', mods: { wall: 'Wall push-ups: hands on a wall, step feet back.', incline: 'Incline: hands on a counter or sturdy table.', knees: 'Knee push-ups: keep hips in line with shoulders.', standard: 'Standard push-ups on the floor.' } },
+  squats: { name: 'Bodyweight squats', cat: 'Strength', unit: 'reps', def: 15, how: 'Feet shoulder-width apart. Sit back as if to a chair, chest up, knees tracking over toes. Stand tall and squeeze glutes.', mods: { chair: 'Chair squats: lower until you touch a chair, then stand.', standard: 'Standard bodyweight squats.' } },
+  lunge: { name: 'Lunges', cat: 'Strength', unit: 'reps', def: 10, how: 'Step forward and lower until both knees bend to about 90 degrees. Front knee over the ankle. Push back to standing. Alternate legs; count each leg as one rep.' },
+  glutebridge: { name: 'Glute bridge', cat: 'Strength', unit: 'reps', def: 12, how: 'Lie on your back, knees bent, feet flat. Press through your heels and lift your hips until your body makes a straight line from knees to shoulders. Squeeze, then lower slowly.' },
+  calfraise: { name: 'Calf raises', cat: 'Strength', unit: 'reps', def: 15, how: 'Stand tall, hold a wall for balance. Rise onto the balls of your feet, pause, then lower slowly. Great after long shifts standing.' },
+  wallsit: { name: 'Wall sit', cat: 'Strength', unit: 'sec', def: 30, how: 'Back flat against a wall, slide down until your knees are at about 90 degrees, feet under knees. Hold and breathe.' },
+  wallcrunch: { name: 'Wall crunch', cat: 'Core', unit: 'reps', def: 12, how: 'Lie on your back with your bottom close to a wall, knees bent and feet pressed flat on the wall. Reach your hands toward your knees and curl your head and shoulders up, then lower slowly. Keep your lower back on the floor and your neck relaxed.', mods: { standard: 'Hands reaching toward your knees.', harder: 'Harder: hands lightly behind your ears.' } },
+  crunch: { name: 'Crunches', cat: 'Core', unit: 'reps', def: 15, how: 'Lie on your back, knees bent, feet flat on the floor. Curl your shoulders off the floor using your abs, not your neck. Lower with control.' },
+  legraise: { name: 'Leg raises', cat: 'Core', unit: 'reps', def: 10, how: 'Lie flat, hands under your lower back. Keep legs straight and lift them to vertical, then lower slowly without touching the floor. Bend your knees to make it easier.' },
+  plank: { name: 'Plank', cat: 'Core', unit: 'sec', def: 20, timed: true, how: 'Forearms under shoulders. Body straight from head to heels. Breathe steadily. Don\'t let hips sag.', mods: { knees: 'Knee plank: knees down, hips in line.', wall: 'Wall plank: forearms on a wall, lean in.', standard: 'Standard forearm plank.' } },
+  sideplank: { name: 'Side plank', cat: 'Core', unit: 'sec', def: 15, timed: true, how: 'Lie on your side, elbow under your shoulder. Lift your hips so your body is straight. Hold, then switch sides (the time is per side).', mods: { knees: 'Easier: bottom knee on the floor.', standard: 'Standard side plank.' } },
+  superman: { name: 'Superman', cat: 'Core', unit: 'reps', def: 10, how: 'Lie face down, arms stretched forward. Lift your arms, chest and legs a few centimetres, hold for two seconds, then lower. Strengthens the lower back.' },
+  jacks: { name: 'Jumping jacks', cat: 'Cardio', unit: 'reps', def: 30, how: 'Jump your feet apart while raising your arms overhead, then jump back together. Land softly. Step side to side instead for a low-impact version.' },
+  mountain: { name: 'Mountain climbers', cat: 'Cardio', unit: 'sec', def: 30, timed: true, how: 'Start in a high plank. Drive one knee toward your chest, then switch quickly, like running in place. Keep your hips low.' },
+  walk: { name: 'Walking', cat: 'Cardio', unit: 'min', def: 5, timed: true, how: 'Easy, brisk pace. Shoulders relaxed and down. Outside if you can. It doubles as a reset.' },
+  stretch: { name: 'Gentle stretching', cat: 'Mobility', unit: 'min', def: 3, timed: true, how: 'Slow neck tilts, shoulder rolls, chest-opener in a doorway, hamstring reach. Mild tension only, never pain.' },
 };
+const EX_CATS = ['Strength', 'Core', 'Cardio', 'Mobility'];
+const isRoundEx = (id) => EXERCISES[id] && ['Strength', 'Core'].includes(EXERCISES[id].cat);
+const exLimits = (id) => { const u = EXERCISES[id].unit; return u === 'sec' ? [5, 300, 5] : u === 'min' ? [1, 60, 1] : [1, 100, 1]; };
+function routine() {
+  const f = S.fitness;
+  if (!Array.isArray(f.routine) || !f.routine.length) f.routine = ['pushups', 'squats', 'plank', 'walk', 'stretch'].map(id => ({ id, target: (f.targets && f.targets[id]) || EXERCISES[id].def }));
+  if (f.routine.some(x => !EXERCISES[x.id])) f.routine = f.routine.filter(x => EXERCISES[x.id]);
+  return f.routine;
+}
+function syncTargets() { const t = S.fitness.targets ||= {}; routine().forEach(x => { t[x.id] = x.target; }); }
 const MOBILITY = [
   ['Chin tucks', '10 reps · Glide your head straight back to make a gentle double chin. Hold 2 seconds. Counters forward-head posture.'],
   ['Shoulder blade squeezes', '10 reps · Draw shoulder blades back and down. Hold 3 seconds.'],
@@ -947,20 +1008,20 @@ const checkinOnTime = (k) => { const c = checkinOn(k); return !!c && c.ts >= par
 const commitmentsMet = (k) => activeHabits().length > 0 && completion(k) >= streakThreshold() - 1e-9;
 /* From the day check-ins began: a day counts only with an on-time check-in AND the commitment rule met.
    Days before that use the commitment rule alone, so existing history isn't rewritten. */
-const dayMeets = (k) => (S.streak && S.streak.since && k >= S.streak.since) ? (checkinOnTime(k) && commitmentsMet(k)) : commitmentsMet(k);
+const dayMeets = (k) => !lapses(k).dirty && ((S.streak && S.streak.since && k >= S.streak.since) ? (checkinOnTime(k) && commitmentsMet(k)) : commitmentsMet(k));
 const deadlinePassed = () => false; // the active day never closes while it is active; it rolls over at 4am
 function streakStats() {
   const t = checkinDay(), start = S.profile.startDate, th = streakThreshold();
   let prior = 0; for (let k = addDays(t, -1); k >= start; k = addDays(k, -1)) { if (dayMeets(k)) prior++; else break; }
-  const todayMet = dayMeets(t), checkedIn = !!checkinOn(t), missedToday = !todayMet && deadlinePassed();
-  const current = missedToday ? 0 : prior + (todayMet ? 1 : 0);
+  const todayMet = dayMeets(t), checkedIn = !!checkinOn(t), lapsedToday = lapses(t).dirty, missedToday = !todayMet && deadlinePassed();
+  const current = (missedToday || lapsedToday) ? 0 : prior + (todayMet ? 1 : 0);
   let best = 0, run = 0, met = 0; const n = Math.max(0, daysBetween(start, t));
-  for (let i = 0; i <= n; i++) { const k = addDays(start, i); if (dayMeets(k)) { run++; met++; best = Math.max(best, run); } else if (k !== t || missedToday) run = 0; }
+  for (let i = 0; i <= n; i++) { const k = addDays(start, i); if (dayMeets(k)) { run++; met++; best = Math.max(best, run); } else if (k !== t || missedToday || lapsedToday) run = 0; }
   const y = addDays(t, -1); let lost = 0;
   if (y >= start && !dayMeets(y)) { for (let k = addDays(y, -1); k >= start; k = addDays(k, -1)) { if (dayMeets(k)) lost++; else break; } }
-  if (missedToday) lost = prior;
+  if (missedToday || lapsedToday) lost = prior;
   const hs = activeHabits(), done = hs.filter(h => isDone(t, h.id)).length, need = Math.ceil(hs.length * th - 1e-9);
-  return { day: t, lateNight: t !== today(), current, prior, best, todayMet, checkedIn, missedToday, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
+  return { day: t, lateNight: t !== today(), lapsedToday, current, prior, best, todayMet, checkedIn, missedToday, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
 }
 function untilDeadline() { const mins = Math.max(0, Math.round((closeTs(checkinDay()) - Date.now()) / 60000)); return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`; }
 
@@ -1204,7 +1265,7 @@ function rankEmblem(tier, size = 72, locked = false) {
 
 /* ---------- exercise animations: original figure, SMIL keyframes (Safari + Chrome) ---------- */
 function exerciseAnim(id, size = 200) {
-  const i = aid(), dur = { pushups: 2.2, squats: 2.4, plank: 3, walk: 1.1, stretch: 4 }[id] || 2;
+  const i = aid(), dur = { pushups: 2.2, squats: 2.4, plank: 3, walk: 1.1, stretch: 4, wallcrunch: 2.4, crunch: 2.2, legraise: 2.8, glutebridge: 2.6, lunge: 2.6, calfraise: 1.8, wallsit: 3.5, sideplank: 3, superman: 2.8, jacks: 1, mountain: .8 }[id] || 2;
   const A = (attr, vals) => { const n = vals.split(';').length; const kt = Array.from({ length: n }, (_, k) => (k / (n - 1)).toFixed(3)).join(';');
     return `<animate attributeName="${attr}" values="${vals}" dur="${dur}s" repeatCount="indefinite" calcMode="spline" keyTimes="${kt}" keySplines="${Array.from({ length: n - 1 }, () => '.45 0 .55 1').join(';')}"/>`; };
   const limb = (pts, anim, w = 7) => `<polyline points="${pts.split(';')[0]}" fill="none" stroke="url(#${i}g)" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${pts.includes(';') ? A('points', pts) : ''}</polyline>`;
@@ -1226,6 +1287,50 @@ function exerciseAnim(id, size = 200) {
     limb('60,72 58,56 60,40;72,72 66,56 60,40;48,72 52,56 60,40;60,72 58,56 60,40') +
     limb('60,72 62,56 60,40;48,72 54,56 60,40;72,72 66,56 60,40;60,72 62,56 60,40') +
     limb('60,40 60,16') + limb('60,20 56,36;60,20 70,32;60,20 50,32;60,20 56,36', true, 5) + head('60,8');
+  else if (id === 'wallcrunch') fig =
+    `<line x1="101" y1="72" x2="101" y2="22" stroke="currentColor" stroke-opacity=".28" stroke-width="3" stroke-linecap="round"/>` +
+    limb('99,54 82,47 66,70', false) +
+    limb('66,70 36,70;66,70 44,57;66,70 36,70') +
+    limb('36,70 50,66;44,57 64,52;36,70 50,66', true, 5) +
+    head('28,67;37,50;28,67');
+  else if (id === 'crunch') fig =
+    limb('90,70 78,52 64,70', false) + limb('64,70 34,70;64,70 42,57;64,70 34,70') +
+    limb('34,70 46,68;42,57 56,58;34,70 46,68', true, 5) + head('26,67;35,50;26,67');
+  else if (id === 'legraise') fig =
+    limb('30,70 62,70', false) + limb('34,70 50,72', false, 5) + head('22,67') +
+    limb('62,70 100,70;62,70 70,32;62,70 100,70');
+  else if (id === 'glutebridge') fig =
+    head('19,67') + limb('30,70 44,72', false, 5) +
+    limb('29,70 58,70;29,70 58,51;29,70 58,70') +
+    limb('58,70 73,50 85,70;58,51 74,46 85,70;58,70 73,50 85,70');
+  else if (id === 'lunge') fig =
+    limb('66,72 64,56 60,40;77,72 76,55 60,54;66,72 64,56 60,40') +
+    limb('54,72 56,56 60,40;34,70 48,69 60,54;54,72 56,56 60,40') +
+    limb('60,40 60,16;60,54 60,30;60,40 60,16') + head('60,8;60,22;60,8');
+  else if (id === 'calfraise') fig =
+    limb('60,72 60,54 60,40;61,66 61,48 61,34;60,72 60,54 60,40') +
+    limb('60,40 60,16;61,34 61,10;60,40 60,16') + limb('60,72 70,72;62,67 71,72;60,72 70,72', true, 5) +
+    limb('60,20 56,38;61,14 57,32;60,20 56,38', true, 5) + head('60,8;61,2;60,8');
+  else if (id === 'wallsit') fig =
+    `<line x1="22" y1="72" x2="22" y2="4" stroke="currentColor" stroke-opacity=".28" stroke-width="3" stroke-linecap="round"/>` +
+    limb('58,72 58,50 30,50;58,72 58,51 30,51;58,72 58,50 30,50') + limb('30,50 29,22;30,51 29,23;30,50 29,22') +
+    limb('29,26 44,32 40,40', false, 5) + head('30,13;30,14;30,13');
+  else if (id === 'sideplank') fig =
+    limb('18,70 50,56 80,42;18,70 50,58 80,42;18,70 50,56 80,42') +
+    limb('80,42 80,70', false, 6) + limb('80,42 82,14', false, 5) + head('88,36');
+  else if (id === 'superman') fig =
+    limb('20,70 56,70 84,68;22,60 56,70 84,60;20,70 56,70 84,68') +
+    limb('84,68 104,68;84,60 104,54;84,68 104,68', true, 5) + head('92,63;92,55;92,63');
+  else if (id === 'jacks') fig =
+    limb('56,72 58,58 60,46;40,72 50,58 60,46;56,72 58,58 60,46') +
+    limb('64,72 62,58 60,46;80,72 70,58 60,46;64,72 62,58 60,46') +
+    limb('60,46 60,20;60,42 60,16;60,46 60,20') +
+    limb('60,24 54,44;60,20 44,4;60,24 54,44', true, 5) + limb('60,24 66,44;60,20 76,4;60,24 66,44', true, 5) +
+    head('60,12;60,8;60,12');
+  else if (id === 'mountain') fig =
+    limb('20,70 52,58 84,48', false) + limb('84,48 86,72', false, 6) + head('92,43') +
+    limb('52,58 36,64 20,70;52,58 70,60 64,70;52,58 36,64 20,70') +
+    limb('52,58 70,60 64,70;52,58 36,64 20,70;52,58 70,60 64,70');
   else fig =
     limb('52,72 56,52 60,72', false) + limb('56,52 56,24;56,52 48,26;56,52 64,26;56,52 56,24') +
     limb('56,26 50,6;48,28 34,12;64,28 78,12;56,26 50,6', true, 5) + limb('56,26 62,6;48,28 40,8;64,28 72,8;56,26 62,6', true, 5) +
@@ -1260,20 +1365,21 @@ function weekDots() {
 }
 function streakHero() {
   const st = streakStats(), ci = checkinOn(st.day), dayName = fmtDate(st.day, { weekday: 'long' });
-  const status = st.todayMet ? `Checked in at ${fmtTime(ci.ts)}. Today is secured.`
+  const status = st.lapsedToday ? (st.lost ? `You logged a setback, so your ${st.lost}-day streak is back to 0. Tomorrow is day one.` : 'You logged a setback today. Tomorrow is day one.')
+    : st.todayMet ? `Checked in at ${fmtTime(ci.ts)}. Today is secured.`
     : st.missedToday ? (st.lost ? `Missed tonight's check-in. Your ${st.lost}-day streak has reset.` : 'Missed tonight’s check-in. Tomorrow is a fresh start.')
     : st.checkedIn ? `Checked in, but ${plural(st.left, 'commitment')} still open. Tick them to count today.`
     : st.lost > 0 && st.prior === 0 ? `Your ${st.lost}-day streak ended. Check in tonight to start again.`
     : st.lateNight ? `Still time to check in for ${dayName}. Closes at 4am.`
     : 'Check in tonight to light the flame.';
-  const cta = !st.todayMet && !st.missedToday ? `<button class="btn btn-white btn-block" style="margin-top:16px" data-action="checkin">${st.checkedIn ? 'Update check-in' : st.lateNight ? `Check in for ${dayName}` : 'Check in'}</button>` : '';
+  const cta = !st.todayMet && !st.missedToday && !st.lapsedToday ? `<button class="btn btn-white btn-block" style="margin-top:16px" data-action="checkin">${st.checkedIn ? 'Update check-in' : st.lateNight ? `Check in for ${dayName}` : 'Check in'}</button>` : '';
   return `<div class="hero press" role="button" tabindex="0" data-action="streak-info" aria-label="Streak details">
     <div class="row between"><span class="pill">${st.mode === 'strict' ? 'Strict streak' : 'Streak'}</span><span class="xs muted">Best ${st.best}</span></div>
     <div class="row" style="align-items:flex-end;gap:6px;margin:14px 0 6px">${flame(64, st.todayMet, st.todayMet ? 'glow' : 'dim unlit')}<span class="mega" data-count="${st.current}">${st.current}</span><span style="font-size:20px;font-weight:600;margin-bottom:7px">${st.current === 1 ? 'day' : 'days'}</span></div>
     <p class="small" style="color:rgba(255,255,255,.88)">${status}</p>
     ${cta}
     <div style="margin:16px 0 8px">${bar(st.total ? st.done / st.total : 0)}</div>
-    <div class="row between xs" style="color:rgba(255,255,255,.8)"><span>${st.done} of ${st.total} ${st.lateNight ? dayName : 'today'}</span><span class="num" data-countdown>${st.todayMet ? 'Done' : 'Closes 4am'}</span></div>
+    <div class="row between xs" style="color:rgba(255,255,255,.8)"><span>${st.done} of ${st.total} ${st.lateNight ? dayName : 'today'}</span><span class="num" data-countdown>${st.todayMet ? 'Done' : st.lapsedToday ? 'Resets tomorrow' : 'Closes 4am'}</span></div>
     <div class="week-dots" style="margin-top:16px;justify-content:space-between">${weekDots()}</div>
   </div>`;
 }
@@ -1284,7 +1390,10 @@ on('checkin', () => {
   const k = checkinDay(), d = day(k), hs = activeHabits(), prev = d.checkin || {};
   const sh = openSheet(`${sheetHead(k === today() ? 'Daily check-in' : `Check-in for ${fmtDate(k, { weekday: 'long' })}`, 'Open until 4am. Be honest. It’s your streak.')}
     <p class="label" style="margin:0 4px 8px">Did you stay porn-free today?</p>
-    ${chipGroup('ci-porn', [['yes', 'Yes'], ['no', 'No']], prev.porn ? [prev.porn] : (isDone(k, 'porn') ? ['yes'] : []))}
+    ${chipGroup('ci-porn', [['yes', 'Yes'], ['no', 'No']], S.relapses.some(r => r.kind === 'porn' && r.source !== 'checkin' && logDay(r.ts) === k) ? ['no'] : prev.porn ? [prev.porn] : (isDone(k, 'porn') ? ['yes'] : []))}
+    ${S.profile.mbGoal !== 'none' ? `<p class="label" style="margin:18px 4px 8px">Did you masturbate today?</p>
+    ${chipGroup('ci-mb', [['no', 'No'], ['yes', 'Yes']], S.mbLog.some(m => m.source !== 'checkin' && logDay(m.ts) === k) ? ['yes'] : prev.mb ? [prev.mb] : [])}
+    <p class="xs muted" style="margin:6px 4px 0">${S.profile.mbGoal === 'abstain' ? 'Yes resets the streak, by your goal.' : S.profile.mbGoal === 'limit' ? `Counts toward your ${S.profile.mbLimit}/week boundary.` : 'Logged privately. Doesn\u2019t reset anything.'}</p>` : ''}
     <div class="row between" style="margin:20px 4px 8px"><p class="label" style="margin:0">Commitments</p><button class="link" data-action="ci-all">All done</button></div>
     <div class="list" id="ci-list">${hs.map(h => `<button class="li habit" role="checkbox" aria-checked="${isDone(k, h.id)}" data-ci="${h.id}"><span class="check">${icon('check', 15, 'stroke="#fff" stroke-width="2.6"')}</span><span class="grow"><p class="habit-title">${esc(habitTitle(h))}</p></span></button>`).join('')}</div>
     <p class="label" style="margin:20px 4px 8px">Rate today</p>
@@ -1306,17 +1415,23 @@ on('checkin', () => {
 on('ci-all', () => { const sh = topSheet(); $$('[data-ci]', sh).forEach(b => b.setAttribute('aria-checked', 'true')); $$('[data-chips="ci-porn"] .chip', sh).forEach(c => c.setAttribute('aria-pressed', c.dataset.v === 'yes')); haptic(14); });
 on('ci-submit', () => {
   const sh = topSheet(), err = $('#ci-err', sh), porn = chipValue(sh, 'ci-porn'), note = $('#ci-note', sh).value.trim();
+  const mbAns = chipValue(sh, 'ci-mb');
   if (!porn) { err.textContent = 'Answer the porn-free question honestly.'; err.hidden = false; return; }
+  if (S.profile.mbGoal !== 'none' && !mbAns) { err.textContent = 'Answer the masturbation question honestly.'; err.hidden = false; return; }
   if (note.length < 8) { err.textContent = 'Write at least a sentence about your day. It’s required.'; err.hidden = false; return; }
   const k = checkinDay(), d = day(k), before = streakStats(), rankBefore = rankInfo(before.metDays).i;
   $$('[data-ci]', sh).forEach(b => { const v = b.getAttribute('aria-checked') === 'true'; d.habits[b.dataset.ci] = v; if (!v) d.auto[b.dataset.ci] = false; });
-  if (porn === 'no') { d.habits.porn = false; d.auto.porn = false; }
-  d.checkin = { ts: Date.now(), porn, rating: Number(chipValue(sh, 'ci-rate') || 0), note };
+  // answers are logs: saved now, counted everywhere (streak, clean days, porn-free)
+  const lapsed = [];
+  if (porn === 'no') lapsed.push(['porn', recordLapse('porn', k, 'checkin').id]); else removeCheckinLapse('porn', k);
+  if (mbAns === 'yes') lapsed.push(['mb', recordLapse('mb', k, 'checkin').id]); else if (mbAns) removeCheckinLapse('mb', k);
+  d.checkin = { ts: Date.now(), porn, mb: mbAns || '', rating: Number(chipValue(sh, 'ci-rate') || 0), note };
   d.reflection = note; save(true); closeAllSheets();
   const after = streakStats();
+  if (after.lapsedToday) { render(); toast('Logged honestly. The streak resets to 0, and tomorrow is day one.', 4200); if (lapsed.length) setTimeout(() => openRelapse(lapsed), 700); return; }
   if (after.todayMet) celebrate(before.current, after.current, rankInfo(after.metDays).i > rankBefore ? rankInfo(after.metDays) : null);
   else { render(); toast(`Saved. ${plural(after.left, 'commitment')} still open, so the day doesn't count yet.`, 4200); }
-  if (porn === 'no' && !S.relapses.some(r => r.kind === 'porn' && ymd(r.ts) === k)) setTimeout(() => openRelapse('porn'), after.todayMet ? 3400 : 600);
+  if (lapsed.length) setTimeout(() => openRelapse(lapsed), after.todayMet ? 3400 : 600);
 });
 function celebrate(from, to, promoted) {
   const sparks = Array.from({ length: 14 }, (_, i) => `<i style="--a:${i * (360 / 14)}deg;--d:${70 + (i % 3) * 22}px;--t:${.7 + (i % 4) * .12}s"></i>`).join('');
@@ -1360,7 +1475,7 @@ function viewHome() {
   ${rankCard()}
 
   <div class="grid2" style="margin-top:10px">
-    ${bentoTile({ action: 'go', tab: 'discipline', art: 'shield', value: `<span data-count="${rs.current}">${rs.current}</span> <span class="small muted">${rs.current === 1 ? 'day' : 'days'}</span>`, label: 'Porn-free', sub: `best ${rs.best}` })}
+    ${bentoTile({ action: 'go', tab: 'discipline', art: 'shield', value: `<span data-count="${rs.current}">${rs.current}</span> <span class="small muted">${rs.current === 1 ? 'day' : 'days'}</span>`, label: rs.includesMb ? 'Clean' : 'Porn-free', sub: `best ${rs.best}` })}
     ${bentoTile({ action: 'go', tab: 'focus', art: 'target', value: fmtMins(fm), label: 'Focus', sub: `of ${fmtMins(focusTarget())}`, p: fm / focusTarget() })}
     ${bentoTile({ action: 'go', tab: 'fitness', art: 'dumbbell', value: `${Math.round(mv)}<span class="small muted"> min</span>`, label: 'Move', sub: `of ${S.profile.exerciseMins}`, p: mv / (S.profile.exerciseMins || 15) })}
     ${bentoTile({ action: 'go-read', art: 'book', value: `${Math.round(rd)}<span class="small muted"> min</span>`, label: 'Reading', sub: 'of 10', p: rd / 10 })}
@@ -1468,6 +1583,7 @@ function taskRow(t) {
 
 on('toggle-habit', (el) => {
   const id = el.dataset.id, d = day();
+  if ((id === 'porn' && lapses(today()).porn) || (id === 'mb' && lapses(today()).mb)) { toast('You logged this today, so it can\u2019t be ticked. Tomorrow is a fresh start.', 3200); return; }
   const now = isDone(today(), id);
   if (now) { d.habits[id] = false; d.auto[id] = false; } else d.habits[id] = true;
   haptic(now ? 6 : 14); save();
@@ -1555,7 +1671,7 @@ function discRecovery() {
   const recent = [...S.urges.map(u => ({ ...u, t: 'urge' })), ...S.relapses.map(r => ({ ...r, t: 'relapse' })), ...S.journal.map(j => ({ ...j, t: 'journal' }))].sort((a, b) => b.ts - a.ts).slice(0, 6);
   return `
   <div class="card accent-card">
-    <p class="label">DAYS WITHOUT PORNOGRAPHY</p>
+    <p class="label">${rs.includesMb ? 'DAYS CLEAN' : 'DAYS WITHOUT PORNOGRAPHY'}</p>${rs.includesMb ? '<p class="xs muted" style="margin-top:2px">No pornography, no masturbation</p>' : ''}
     <div class="row" style="align-items:baseline;gap:10px;margin:6px 0 4px"><span class="stat num" style="font-size:52px">${rs.current}</span><span class="muted">${rs.elapsed === 0 && rs.current === 0 ? 'Day one. The count starts tomorrow.' : rs.next ? `${plural(rs.next - rs.current, 'day')} to the ${rs.next}-day milestone` : 'Beyond every milestone'}</span></div>
     ${rs.next ? bar(rs.current / rs.next) : ''}
     <div class="grid3" style="margin-top:16px">
@@ -1563,7 +1679,7 @@ function discRecovery() {
       <div><p class="label">CLEAN DAYS</p><p class="stat-sm num">${rs.elapsed ? `${rs.cleanDays}<span class="muted small">/${rs.elapsed}</span>` : '—'}</p></div>
       <div><p class="label">${p.pornGoal === 'reduce' ? 'THIS WEEK' : 'SINCE START'}</p><p class="stat-sm num">${p.pornGoal === 'reduce' ? `${rs.weekPorn}/${p.pornLimit}` : plural(rs.elapsed, 'day')}</p></div>
     </div>
-    <p class="xs muted" style="margin-top:12px">Clean days and best run are never erased. A setback restarts the current run only.</p>
+    <p class="xs muted" style="margin-top:12px">${rs.todayDirty ? 'You logged a setback today, so the run is at 0. Tomorrow is day one.' : 'Counts every day with nothing logged. Clean days and best run are never erased.'}</p>
   </div>
 
   <div class="grid2" style="margin-top:12px">
@@ -1666,7 +1782,7 @@ on('int-finish', () => {
   INT.need = chipValue($('.full'), 'need');
   if (!INT.outcome) { toast('Choose how it is now.'); return; }
   persistInterrupt(true); const acted = INT.outcome === 'acted'; INT = null; closeFull();
-  if (acted) { openRelapse('porn', true); return; }
+  if (acted) { render(); askWhatHappened(); return; }
   render(); toast('Recorded. You handled that.');
 });
 on('int-exit', async () => {
@@ -1674,44 +1790,54 @@ on('int-exit', async () => {
   clearInterval(intTimer); INT = null; closeFull(); render();
 });
 
-/* ---------- setbacks: recorded without shame ---------- */
+/* ---------- setbacks: recorded the moment you choose them; reflection is optional ---------- */
 on('log-event', () => {
-  openSheet(`${sheetHead('Log a setback', 'Recorded privately. Your history and other achievements stay intact.')}
-    <button class="choice" data-action="open-relapse" data-k="porn"><b>I viewed pornography</b><small>Restarts the current run only. Clean days and best run stay.</small></button>
-    ${S.profile.mbGoal !== 'none' ? `<button class="choice" data-action="log-mb"><b>Masturbation</b><small>${S.profile.mbGoal === 'track' ? 'Neutral entry. Not a relapse.' : 'Counted against your personal boundary only.'}</small></button>` : ''}`);
+  const mbNote = S.profile.mbGoal === 'abstain' ? 'Resets your streak and clean-day count.' : S.profile.mbGoal === 'limit' ? `Counts toward your ${S.profile.mbLimit}/week boundary. Going over resets the streak.` : 'Logged privately.';
+  openSheet(`${sheetHead('Log a setback', 'Saved as soon as you tap. Your history and other achievements stay intact.')}
+    <button class="choice" data-action="lapse-log" data-k="porn"><b>I watched pornography</b><small>Resets your streak and clean-day count.</small></button>
+    ${S.profile.mbGoal !== 'none' ? `<button class="choice" data-action="lapse-log" data-k="mb"><b>I masturbated</b><small>${mbNote}</small></button>
+    <button class="choice" data-action="lapse-log" data-k="both"><b>Both</b><small>Logs each one.</small></button>` : ''}`);
 });
-on('open-relapse', (el) => { closeSheet(); openRelapse(el.dataset.k); });
-function openRelapse(kind, fromInterrupt) {
-  const sh = openSheet(`${sheetHead('Let’s learn from it', 'No judgement. This is information you can use.')}
+/* used after The Interrupt or a journal entry where you acted on the urge */
+function askWhatHappened() {
+  openSheet(`${sheetHead('What happened?', 'Logged honestly, saved straight away.')}
+    <button class="choice" data-action="lapse-log" data-k="porn"><b>Watched pornography</b></button>
+    ${S.profile.mbGoal !== 'none' ? `<button class="choice" data-action="lapse-log" data-k="mb"><b>Masturbated</b></button><button class="choice" data-action="lapse-log" data-k="both"><b>Both</b></button>` : ''}`);
+}
+on('lapse-log', (el) => {
+  const k = el.dataset.k, ids = [];
+  if (k === 'porn' || k === 'both') ids.push(['porn', recordLapse('porn').id]);
+  if (k === 'mb' || k === 'both') ids.push(['mb', recordLapse('mb').id]);
+  save(); closeAllSheets(); render();
+  openRelapse(ids);
+});
+function openRelapse(ids) {
+  if (typeof ids === 'string') { ids = [[ids, recordLapse(ids).id]]; save(); render(); }
+  const pr = ids.find(x => x[0] === 'porn'), rec = pr ? S.relapses.find(r => r.id === pr[1]) || {} : {};
+  const sh = openSheet(`${sheetHead('Logged. Let’s learn from it', 'Your streak resets to 0. Every clean day you’ve had still happened.')}
     ${scriptureOn() ? `<div style="margin-bottom:16px">${scriptureSnippet('discouraged', 'A word for right now')}</div>` : ''}
-    <label class="field"><span>What happened?</span><textarea class="input" id="r-what" rows="2" placeholder="Briefly, in your own words"></textarea></label>
-    <label class="field"><span>What triggered it?</span>${chipGroup('rtrig', FEELINGS.concat(['Late night', 'Alone with phone', 'Scrolling']), [], true)}</label>
-    <label class="field"><span>What could you have done differently?</span><textarea class="input" id="r-diff" rows="2" placeholder="e.g. Opened The Interrupt earlier"></textarea></label>
-    <label class="field"><span>One change to your environment</span><input class="input" id="r-adj" placeholder="e.g. Phone charges in the kitchen after 11pm"></label>
-    <div class="notice" style="margin:12px 0 16px">One moment doesn't undo the work you've done. Every clean day you've had still happened. <b>Resume now. The next decision is the one that counts.</b></div>
-    <button class="btn btn-primary btn-block" data-action="save-relapse" data-k="${kind}">Save and resume</button>`);
+    <p class="small t2" style="margin-bottom:14px">These questions are optional. Answering them makes the next time easier.</p>
+    <label class="field"><span>What happened?</span><textarea class="input" id="r-what" rows="2" placeholder="Briefly, in your own words">${esc(rec.what || '')}</textarea></label>
+    <label class="field"><span>What triggered it?</span>${chipGroup('rtrig', FEELINGS.concat(['Late night', 'Alone with phone', 'Scrolling']), (rec.trigger || '').split(', ').filter(Boolean), true)}</label>
+    <label class="field"><span>What could you have done differently?</span><textarea class="input" id="r-diff" rows="2" placeholder="e.g. Opened The Interrupt earlier">${esc(rec.differently || '')}</textarea></label>
+    <label class="field"><span>One change to your environment</span><input class="input" id="r-adj" placeholder="e.g. Phone charges in the kitchen after 11pm" value="${esc(rec.adjustment || '')}"></label>
+    <div class="notice" style="margin:12px 0 16px"><b>Resume now. The next decision is the one that counts.</b></div>
+    <button class="btn btn-primary btn-block" data-action="save-relapse" data-ids="${esc(JSON.stringify(ids))}">Save reflection</button>
+    <button class="btn btn-quiet btn-block btn-sm" style="margin-top:4px" data-action="lapse-undo" data-ids="${esc(JSON.stringify(ids))}">Logged by mistake? Undo</button>`);
 }
 on('save-relapse', (el) => {
-  const sh = topSheet();
-  const rec = { id: uid(), ts: Date.now(), kind: el.dataset.k, what: $('#r-what').value.trim(), trigger: (chipValue(sh, 'rtrig') || []).join(', '), differently: $('#r-diff').value.trim(), adjustment: $('#r-adj').value.trim() };
-  S.relapses.push(rec); if (rec.kind === 'porn') { day().habits.porn = false; day().auto.porn = false; }
+  const sh = topSheet(), ids = JSON.parse(el.dataset.ids || '[]');
+  const info = { what: $('#r-what', sh).value.trim(), trigger: (chipValue(sh, 'rtrig') || []).join(', '), differently: $('#r-diff', sh).value.trim(), adjustment: $('#r-adj', sh).value.trim() };
+  ids.forEach(([kind, id]) => { const r = kind === 'porn' ? S.relapses.find(x => x.id === id) : S.mbLog.find(x => x.id === id); if (r) Object.assign(r, kind === 'porn' ? info : { note: info.what, ctx: info.trigger }); });
   save(); closeSheet(); render(); toast('Saved. You’ve already started again.');
 });
-on('log-mb', () => {
-  closeAllSheets();
-  const g = S.profile.mbGoal;
-  openSheet(`${sheetHead('Personal boundary log', g === 'track' ? 'A neutral record. Not a relapse.' : 'Counted toward your personal boundary only.')}
-    <label class="field"><span>Context (optional)</span>${chipGroup('mbctx', ['Intentional', 'Stress', 'Boredom', 'Couldn’t sleep', 'Habit / automatic', 'Other'])}</label>
-    <label class="field"><span>Note (optional)</span><input class="input" id="mb-note" maxlength="200"></label>
-    <button class="btn btn-primary btn-block" data-action="save-mb">Save</button>`);
+on('lapse-undo', async (el) => {
+  const ids = JSON.parse(el.dataset.ids || '[]');
+  if (!(await confirmSheet({ title: 'Undo this log?', body: 'Only do this if it was logged by mistake. Honest logs are what make your numbers mean something.', ok: 'Undo log' }))) return;
+  ids.forEach(([kind, id]) => { if (kind === 'porn') S.relapses = S.relapses.filter(x => x.id !== id); else S.mbLog = S.mbLog.filter(x => x.id !== id); });
+  save(); closeAllSheets(); render(); toast('Log removed.');
 });
-on('save-mb', () => {
-  const sh = topSheet(); const ctx = chipValue(sh, 'mbctx');
-  S.mbLog.push({ id: uid(), ts: Date.now(), ctx, note: $('#mb-note').value.trim() });
-  const g = S.profile.mbGoal, rs = recoveryStats();
-  if (g === 'abstain' || (g === 'limit' && rs.weekMb > S.profile.mbLimit)) { day().habits.mb = false; day().auto.mb = false; }
-  save(); closeSheet(); render(); toast('Logged privately.');
-});
+on('log-mb', () => { closeAllSheets(); ACTIONS['lapse-log']({ dataset: { k: 'mb' } }); });
 
 /* ---------- trigger journal ---------- */
 function discJournal() {
@@ -1746,7 +1872,7 @@ on('journal-save', () => {
   const acted = chipValue(sh, 'jact') === 'yes';
   S.journal.push({ id: uid(), ts: Date.now(), trigger: trig, doing: $('#j-doing').value.trim(), where: chipValue(sh, 'jwhere') || '', emotion: emo, acted, helped: $('#j-help').value.trim() });
   save(); closeSheet(); render();
-  if (acted) setTimeout(() => openRelapse('porn'), 250); else toast('Entry saved.');
+  if (acted) setTimeout(() => askWhatHappened(), 250); else toast('Entry saved.');
 });
 on('journal-del', async (el) => { if (await confirmSheet({ title: 'Delete entry?', body: 'This journal entry will be permanently removed.', ok: 'Delete', danger: true })) { S.journal = S.journal.filter(j => j.id !== el.dataset.id); save(); render(); } });
 
@@ -1866,7 +1992,14 @@ on('challenge-restart', async () => {
 });
 
 /* ============ FITNESS ============ */
+const unitLabel = (id, n) => { const u = EXERCISES[id].unit; return u === 'sec' ? `${n} sec` : u === 'min' ? `${n} min` : `${n} reps`; };
 const EX_MOTIVATION = {
+  wallcrunch: ['Curl up slowly, lower even slower.', 'Abs do the work, not your neck.', 'Press your feet into the wall.'],
+  crunch: ['Short range, full control.', 'Breathe out as you curl up.'], legraise: ['Lower slowly. That\u2019s where it counts.', 'Back flat, legs long.'],
+  glutebridge: ['Drive through your heels.', 'Squeeze at the top.'], lunge: ['Tall chest, steady steps.', 'Every rep builds balance.'],
+  calfraise: ['Up on your toes, pause, down slow.', 'Long shifts need strong calves.'], wallsit: ['Burn means it\u2019s working. Breathe.', 'Stillness under pressure.'],
+  sideplank: ['Hips high, body long.', 'Hold steady. Switch sides after.'], superman: ['Lift, hold two seconds, lower.', 'Strong back, better posture.'],
+  jacks: ['Light on your feet.', 'Get the heart going.'], mountain: ['Fast feet, steady hips.', 'Keep going. You\u2019re stronger than you think.'],
   pushups: ['Slow on the way down. Strong on the way up.', 'Every rep is a vote for the person you’re becoming.', 'Chest to the floor, then drive it away.'],
   squats: ['Sit back, chest up, stand tall.', 'Legs carry you through every shift. Train them.', 'Smooth reps. No rushing.'],
   plank: ['Breathe. Brace. Hold.', 'Stillness is strength too.', 'Your mind quits before your body does.'],
@@ -1893,7 +2026,7 @@ function viewFitness() {
     ${art3d('dumbbell', 96, 'corner-art')}
     <p class="xs muted">Level ${fitLevel()} · ${S.fitness.rounds} round${S.fitness.rounds > 1 ? 's' : ''}</p>
     <p class="stat-sm" style="margin:4px 0 2px;max-width:70%">${wk ? (wk.rest ? 'Rest day' : wk.complete ? 'Workout done today' : 'Workout logged') : `Today's workout`}</p>
-    <p class="xs muted" style="max-width:68%">${Object.keys(EXERCISES).map(id => `${t[id]} ${EXERCISES[id].unit === 'reps' ? EXERCISES[id].name.toLowerCase() : EXERCISES[id].unit === 'sec' ? 's plank' : 'min ' + EXERCISES[id].name.toLowerCase().split(' ').pop()}`).slice(0, 3).join(' · ')}…</p>
+    <p class="xs muted" style="max-width:68%">${routine().map(x => EXERCISES[x.id].name).slice(0, 4).join(' · ')}${routine().length > 4 ? ` +${routine().length - 4}` : ''}</p>
     <button class="btn btn-accent btn-block" style="margin-top:16px" data-action="workout-start">${icon('play', 16)} ${wk && !wk.rest ? 'Train again' : 'Start workout'}</button>
     <div class="grid2" style="margin-top:8px">
       <button class="btn btn-ghost btn-sm" data-action="wk-log">Log workout</button>
@@ -1905,16 +2038,17 @@ function viewFitness() {
   <div class="card" style="margin-top:10px">
     <div class="row between"><p class="small" style="font-weight:600">Level ${fitLevel()} → ${fitLevel() + 1}</p><span class="xs muted">${Math.min(toward, 5)}/5 pain-free workouts</span></div>
     <div style="margin-top:10px">${bar(Math.min(toward, 5) / 5)}</div>
-    ${prog ? `<p class="small t2" style="margin-top:12px">Ready to level up: +2 push-ups, +3 squats, +5s plank${S.fitness.rounds < 2 ? ', or a second round' : ''}.</p><div class="grid2" style="margin-top:10px"><button class="btn btn-accent btn-sm" data-action="progress-apply">Level up</button><button class="btn btn-ghost btn-sm" data-action="progress-later">Not yet</button></div>` : '<p class="xs muted" style="margin-top:8px">Each level adds a little. Never through pain.</p>'}
+    ${prog ? `<p class="small t2" style="margin-top:12px">Ready to level up: +2 reps on strength and core moves, +5 seconds on holds${S.fitness.rounds < 2 ? ', and maybe a second round' : ''}.</p><div class="grid2" style="margin-top:10px"><button class="btn btn-accent btn-sm" data-action="progress-apply">Level up</button><button class="btn btn-ghost btn-sm" data-action="progress-later">Not yet</button></div>` : '<p class="xs muted" style="margin-top:8px">Each level adds a little. Never through pain.</p>'}
   </div>
 
   <div class="section-title"><h2>This week</h2><span class="muted small">${ks.filter(x => fitWeekState(x) === 'done').length} workouts</span></div>
   <div class="card tight"><div class="wk-strip">${ks.map(weekCell).join('')}</div>
     <div class="row" style="gap:14px;margin-top:12px;justify-content:center"><span class="xs muted"><b class="wk-key done"></b>Worked out</span><span class="xs muted"><b class="wk-key rest"></b>Rest</span><span class="xs muted"><b class="wk-key miss"></b>Missed</span></div></div>
 
-  <div class="section-title"><h2>Your routine</h2><button class="link" data-action="fit-edit">Adjust</button></div>
-  <div class="list">${Object.entries(EXERCISES).map(([id, e]) => `<details class="entry"><summary class="row" style="cursor:pointer;list-style:none;gap:12px"><span class="ex-thumb">${exerciseAnim(id, 64)}</span><span class="grow"><b style="font-weight:600">${e.name}</b><span class="xs muted" style="display:block">${t[id]} ${e.unit}</span></span>${icon('down', 16, 'class="faint"')}</summary>
-    <p class="small t2" style="margin-top:8px">${e.how}</p>${e.mods ? `<p class="xs muted" style="margin-top:6px">Your variation: ${e.mods[S.fitness.mods[id] || 'standard'] || e.mods.standard}</p>` : ''}</details>`).join('')}</div>
+  <div class="section-title"><h2>Your routine</h2><button class="link" data-action="fit-edit">Edit</button></div>
+  <div class="list">${routine().map(x => { const e = EXERCISES[x.id]; return `<details class="entry"><summary class="row" style="cursor:pointer;list-style:none;gap:12px"><span class="ex-thumb">${exerciseAnim(x.id, 64)}</span><span class="grow"><b style="font-weight:600">${e.name}</b><span class="xs muted" style="display:block">${unitLabel(x.id, x.target)} · ${e.cat}</span></span>${icon('down', 16, 'class="faint"')}</summary>
+    <p class="small t2" style="margin-top:8px">${e.how}</p>${e.mods ? `<p class="xs muted" style="margin-top:6px">Your variation: ${e.mods[S.fitness.mods[x.id] || 'standard'] || e.mods.standard || ''}</p>` : ''}</details>`; }).join('')}
+    <button class="li" data-action="lib-open" data-mode="routine"><span class="rem-bell">${icon('plus', 16)}</span><p class="grow" style="color:var(--accent);font-weight:600">Add an exercise</p></button></div>
 
   <div class="section-title"><h2>Walking</h2></div>
   <div class="card tight row between"><div><p class="stat-sm num">${Number(d.walk || 0)} min</p><p class="xs muted">logged today</p></div>
@@ -1955,12 +2089,11 @@ on('workout-start', () => startWorkout(false));
 on('mini-workout', () => startWorkout(true));
 function startWorkout(mini) {
   closeAllSheets();
-  const t = S.fitness.targets;
-  const items = mini ? [['pushups', 5], ['squats', 10], ['walk', 2]] : [['pushups', t.pushups], ['squats', t.squats], ['plank', t.plank], ['walk', t.walk], ['stretch', t.stretch]];
+  const items = mini ? [['pushups', 5], ['squats', 10], ['walk', 2]] : routine().map(x => [x.id, x.target]);
   WK = { mini, phase: 'preview', startTs: null, round: 1, rounds: mini ? 1 : S.fitness.rounds, items: items.map(([id, target]) => ({ id, target, state: null, mod: S.fitness.mods[id] || 'standard' })), idx: 0, timer: null, count: 0, restEnd: 0 };
   renderWorkout();
 }
-const exSeconds = (it) => it.id === 'plank' ? it.target : (EXERCISES[it.id].timed ? it.target * 60 : 0);
+const exSeconds = (it) => { const u = EXERCISES[it.id].unit; return u === 'sec' ? it.target : u === 'min' ? it.target * 60 : 0; };
 function estMinutes() { return Math.max(3, Math.round(WK.items.reduce((a, it) => a + (exSeconds(it) || it.target * 3), 0) / 60 * (WK.rounds > 1 ? 1.4 : 1) + WK.items.length * .4)); }
 function renderWorkout() {
   clearInterval(WK_T);
@@ -1972,19 +2105,22 @@ function renderWorkout() {
 function renderPreview() {
   openFull(`<div class="row between" style="margin-bottom:14px"><span class="eyebrow">${WK.mini ? 'Mini workout' : `Level ${fitLevel()}`}</span><button class="icon-btn" data-action="wk-exit" aria-label="Close">${icon('x', 18)}</button></div>
     <p class="big-q" style="margin-bottom:4px">Today's workout</p><p class="muted small">About ${estMinutes()} minutes · adjust anything before you start</p>
-    <div class="list" style="margin-top:18px">${WK.items.map((it, n) => `<div class="li"><span class="ex-thumb">${exerciseAnim(it.id, 70)}</span><div class="grow"><p style="font-weight:600">${EXERCISES[it.id].name}</p><p class="xs muted">${EXERCISES[it.id].unit}</p></div>
-      <div class="stepper"><button type="button" data-wkstep="${n}" data-d="-1" aria-label="Less">−</button><output id="wkp-${n}">${it.target}</output><button type="button" data-wkstep="${n}" data-d="1" aria-label="More">+</button></div></div>`).join('')}
-      ${WK.mini ? '' : `<div class="li"><div class="grow"><p style="font-weight:600">Strength rounds</p><p class="xs muted">Push-ups, squats and plank</p></div><div class="stepper"><button type="button" data-wkstep="r" data-d="-1">−</button><output id="wkp-r">${WK.rounds}</output><button type="button" data-wkstep="r" data-d="1">+</button></div></div>`}</div>
+    <div class="list" style="margin-top:18px">${WK.items.map((it, n) => `<div class="li"><span class="ex-thumb">${exerciseAnim(it.id, 70)}</span><div class="grow"><p style="font-weight:600">${EXERCISES[it.id].name}</p><p class="xs muted">${EXERCISES[it.id].unit}${it.today ? ' · today only' : ''}</p></div>
+      <div class="stepper"><button type="button" data-wkstep="${n}" data-d="-1" aria-label="Less">−</button><output id="wkp-${n}">${it.target}</output><button type="button" data-wkstep="${n}" data-d="1" aria-label="More">+</button></div>
+      <button class="icon-btn" style="width:30px;height:30px" data-action="wk-drop" data-n="${n}" aria-label="Skip today">${icon('x', 14)}</button></div>`).join('')}
+      <button class="li" data-action="lib-open" data-mode="today"><span class="rem-bell">${icon('plus', 16)}</span><p class="grow" style="color:var(--accent);font-weight:600">Add an exercise for today</p></button>
+      ${WK.mini ? '' : `<div class="li"><div class="grow"><p style="font-weight:600">Strength rounds</p><p class="xs muted">Strength and core exercises</p></div><div class="stepper"><button type="button" data-wkstep="r" data-d="-1">−</button><output id="wkp-r">${WK.rounds}</output><button type="button" data-wkstep="r" data-d="1">+</button></div></div>`}</div>
     <div style="flex:1"></div>
     <button class="btn btn-accent btn-block" style="margin-top:22px" data-action="wk-begin">${icon('play', 16)} Begin workout</button>`);
   $('.full').addEventListener('click', (e) => {
     const b = e.target.closest('[data-wkstep]'); if (!b) return; const dlt = Number(b.dataset.d); haptic(5);
     if (b.dataset.wkstep === 'r') { WK.rounds = clamp(WK.rounds + dlt, 1, 3); $('#wkp-r').textContent = WK.rounds; if (!WK.mini) S.fitness.rounds = WK.rounds; save(); return; }
-    const it = WK.items[Number(b.dataset.wkstep)], step = it.id === 'plank' ? 5 : 1, lim = { pushups: [1, 60], squats: [1, 80], plank: [5, 180], walk: [1, 60], stretch: [1, 20] }[it.id];
-    it.target = clamp(it.target + dlt * step, ...lim); $('#wkp-' + b.dataset.wkstep).textContent = it.target;
-    if (!WK.mini) { S.fitness.targets[it.id] = it.target; save(); }
+    const it = WK.items[Number(b.dataset.wkstep)], [lo, hi, step] = exLimits(it.id);
+    it.target = clamp(it.target + dlt * step, lo, hi); $('#wkp-' + b.dataset.wkstep).textContent = it.target;
+    if (!WK.mini && !it.today) { const r = routine().find(x => x.id === it.id); if (r) { r.target = it.target; syncTargets(); save(); } }
   });
 }
+on('wk-drop', (el) => { const n = Number(el.dataset.n); if (WK.items.length <= 1) { toast('Keep at least one exercise.'); return; } WK.items.splice(n, 1); haptic(8); renderWorkout(); });
 on('wk-begin', () => { WK.phase = 'ex'; WK.startTs = Date.now(); WK.idx = 0; startExTimer(); renderWorkout(); haptic(20); });
 function startExTimer() {
   const it = WK.items[WK.idx], secs = exSeconds(it);
@@ -1992,14 +2128,14 @@ function startExTimer() {
 }
 const timerElapsed = () => WK.timer.acc + (WK.timer.since ? (Date.now() - WK.timer.since) / 1000 : 0);
 function renderExercise() {
-  const it = WK.items[WK.idx], e = EXERCISES[it.id], n = WK.items.length, strength = ['pushups', 'squats', 'plank'].includes(it.id);
+  const it = WK.items[WK.idx], e = EXERCISES[it.id], n = WK.items.length, strength = isRoundEx(it.id);
   const lines = EX_MOTIVATION[it.id] || [''], line = lines[(WK.idx + WK.round) % lines.length];
   const tm = WK.timer, running = !!tm.since;
   openFull(`<div class="row between"><button class="icon-btn" data-action="wk-exit" aria-label="End workout">${icon('x', 18)}</button><span class="small muted">${WK.idx + 1} of ${n}${WK.rounds > 1 && strength ? ` · round ${WK.round}/${WK.rounds}` : ''}</span><span style="width:36px"></span></div>
     <div class="steps-dots" style="margin:14px 0 0">${WK.items.map((x, i) => `<i class="${i < WK.idx || (i === WK.idx) ? 'on' : ''}"></i>`).join('')}</div>
     <div class="ex-stage">${exerciseAnim(it.id, 260)}</div>
     <p class="big-q" style="margin:0;text-align:center">${e.name}</p>
-    <p class="stat accent" style="text-align:center;margin-top:6px">${it.target} ${e.unit}</p>
+    <p class="stat accent" style="text-align:center;margin-top:6px">${unitLabel(it.id, it.target)}</p>
     <p class="small muted" style="text-align:center;margin-top:8px">${line}</p>
     <div class="card ex-timer" style="margin-top:16px">
       ${tm.down ? `<div class="row between"><div><p class="xs muted">Time left</p><p class="timer-big" id="wk-time" style="font-size:44px">${mmss(tm.total)}</p></div>${ring(0, 64, 6, null).replace('class="ring-wrap"', 'class="ring-wrap" id="wk-ring"')}</div>`
@@ -2015,7 +2151,7 @@ function renderExercise() {
   const f = $('.full'); f.addEventListener('chipchange', () => { it.mod = chipValue(f, 'mod'); S.fitness.mods[it.id] = it.mod; save(); });
   WK_T = setInterval(tickEx, 250); tickEx();
 }
-function isLastStrength() { const idx = WK.items.map((x, i) => ['pushups', 'squats', 'plank'].includes(x.id) ? i : -1).filter(i => i >= 0); return WK.idx === idx[idx.length - 1]; }
+function isLastStrength() { const idx = WK.items.map((x, i) => isRoundEx(x.id) ? i : -1).filter(i => i >= 0); return WK.idx === idx[idx.length - 1]; }
 function tickEx() {
   if (!WK || WK.phase !== 'ex') return clearInterval(WK_T);
   const tm = WK.timer, el = timerElapsed(), t = $('#wk-time'); if (!t) return;
@@ -2030,12 +2166,12 @@ on('wk-reset', () => { WK.timer.acc = 0; WK.timer.since = null; WK.count = 0; ha
 on('wk-rep', (b) => { WK.count++; const c = $('#wk-count'); if (c) c.textContent = WK.count; haptic(12); b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); if (!WK.timer.since && !WK.timer.acc) WK.timer.since = Date.now(); if (WK.count === WK.items[WK.idx].target) toast('Target hit. Tap Next.', 1400); });
 function wkAdvance(state) {
   const it = WK.items[WK.idx]; it.state = state; clearInterval(WK_T);
-  const sIdx = WK.items.map((x, i) => ['pushups', 'squats', 'plank'].includes(x.id) ? i : -1).filter(i => i >= 0);
+  const sIdx = WK.items.map((x, i) => isRoundEx(x.id) ? i : -1).filter(i => i >= 0);
   let next = null;
   if (WK.idx === sIdx[sIdx.length - 1] && WK.round < WK.rounds) { WK.round++; next = sIdx[0]; }
   else if (WK.idx < WK.items.length - 1) next = WK.idx + 1;
   if (next === null) { finishWorkout(false); return; }
-  WK.idx = next; startExTimer(); WK.phase = 'rest'; WK.restEnd = Date.now() + (state === 'done' && ['pushups', 'squats', 'plank'].includes(it.id) ? 25 : 12) * 1000; renderWorkout();
+  WK.idx = next; startExTimer(); WK.phase = 'rest'; WK.restEnd = Date.now() + (state === 'done' && isRoundEx(it.id) ? 25 : 12) * 1000; renderWorkout();
 }
 on('wk-done', () => { haptic(14); if (WK.phase === 'rest') { WK.phase = 'ex'; renderWorkout(); return; } wkAdvance('done'); });
 on('wk-skip', (el) => wkAdvance(el.dataset.why));
@@ -2044,7 +2180,7 @@ function renderRest() {
   openFull(`<div class="row between"><button class="icon-btn" data-action="wk-exit" aria-label="End workout">${icon('x', 18)}</button><span class="small muted">Rest</span><span style="width:36px"></span></div>
     <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center">
       <p class="eyebrow">Breathe</p><p class="timer-big" id="wk-rest" style="font-size:88px;margin:6px 0 10px">${mmss((WK.restEnd - Date.now()) / 1000)}</p>
-      <div class="card tight" style="display:flex;align-items:center;gap:12px;margin-top:10px"><span class="ex-thumb">${exerciseAnim(nx.id, 70)}</span><div style="text-align:left"><p class="xs muted">Next up</p><p style="font-weight:600">${EXERCISES[nx.id].name}</p><p class="xs muted">${nx.target} ${EXERCISES[nx.id].unit}</p></div></div>
+      <div class="card tight" style="display:flex;align-items:center;gap:12px;margin-top:10px"><span class="ex-thumb">${exerciseAnim(nx.id, 70)}</span><div style="text-align:left"><p class="xs muted">Next up</p><p style="font-weight:600">${EXERCISES[nx.id].name}</p><p class="xs muted">${unitLabel(nx.id, nx.target)}</p></div></div>
     </div>
     <div class="grid2"><button class="btn btn-ghost" data-action="wk-rest-add">+10 s</button><button class="btn btn-accent" data-action="wk-rest-skip">Skip rest</button></div>`);
   WK_T = setInterval(() => { if (!WK || WK.phase !== 'rest') return clearInterval(WK_T); const left = (WK.restEnd - Date.now()) / 1000, el = $('#wk-rest'); if (el) el.textContent = mmss(left); if (left <= 0) { haptic(40); WK.phase = 'ex'; renderWorkout(); } }, 250);
@@ -2089,25 +2225,49 @@ on('rest-undo', () => { S.workouts = S.workouts.filter(w => !(w.date === today()
 on('walk-add', (el) => { const d = day(); d.walk = Number(d.walk || 0) + Number(el.dataset.m); if (d.walk >= S.profile.exerciseMins) setAuto('move', true); save(); render(); haptic(8); });
 on('mobility-done', () => { const d = day(); d.mobility = !d.mobility; save(); render(); });
 on('progress-apply', () => {
-  const t = S.fitness.targets; t.pushups += 2; t.squats += 3; t.plank += 5; if (S.fitness.rounds < 2 && t.pushups >= 12) S.fitness.rounds = 2;
+  routine().forEach(x => { const u = EXERCISES[x.id].unit, [lo, hi] = exLimits(x.id); if (u === 'reps' && isRoundEx(x.id)) x.target = clamp(x.target + 2, lo, hi); if (u === 'sec') x.target = clamp(x.target + 5, lo, hi); });
+  syncTargets(); if (S.fitness.rounds < 2 && (routine().find(x => x.id === 'pushups') || {}).target >= 12) S.fitness.rounds = 2;
   S.fitness.level = fitLevel() + 1; S.fitness.lastProgression = today(); save(); render(); toast(`Level ${S.fitness.level}. Small steps.`);
 });
 on('progress-later', () => { S.fitness.lastProgression = today(); save(); render(); });
-on('fit-edit', () => {
-  const t = S.fitness.targets;
-  const st = (id, label, step) => `<div class="li"><div class="grow"><p>${label}</p></div><div class="stepper"><button type="button" data-step="${id}" data-d="-${step}" aria-label="Decrease">−</button><output id="o-${id}">${t[id]}</output><button type="button" data-step="${id}" data-d="${step}" aria-label="Increase">+</button></div></div>`;
-  const sh = openSheet(`${sheetHead('Adjust routine', 'Lower any target if something feels uncomfortable.')}
-    <div class="list">${st('pushups', 'Push-ups (reps)', 1)}${st('squats', 'Squats (reps)', 1)}${st('plank', 'Plank (sec)', 5)}${st('walk', 'Walking (min)', 1)}${st('stretch', 'Stretching (min)', 1)}
-    <div class="li"><div class="grow"><p>Strength rounds</p></div><div class="stepper"><button type="button" data-step="rounds" data-d="-1">−</button><output id="o-rounds">${S.fitness.rounds}</output><button type="button" data-step="rounds" data-d="1">+</button></div></div></div>
+on('fit-edit', () => openRoutineEditor());
+function openRoutineEditor() {
+  closeAllSheets();
+  const r = routine();
+  const sh = openSheet(`${sheetHead('Edit routine', 'Add, remove, reorder and set your targets.')}
+    <div class="list" id="rt-list">${r.map((x, n) => `<div class="li"><div style="display:flex;flex-direction:column"><button class="icon-btn" style="width:26px;height:22px;background:none;box-shadow:none" data-rmove="${n}" data-d="-1" aria-label="Move up" ${n === 0 ? 'disabled' : ''}>${icon('up', 14)}</button><button class="icon-btn" style="width:26px;height:22px;background:none;box-shadow:none" data-rmove="${n}" data-d="1" aria-label="Move down" ${n === r.length - 1 ? 'disabled' : ''}>${icon('down', 14)}</button></div>
+      <span class="ex-thumb" style="width:56px;height:44px">${exerciseAnim(x.id, 52)}</span><div class="grow"><p class="small" style="font-weight:600">${EXERCISES[x.id].name}</p><p class="xs muted">${EXERCISES[x.id].unit}</p></div>
+      <div class="stepper"><button type="button" data-rstep="${n}" data-d="-1" aria-label="Less">−</button><output id="rs-${n}">${x.target}</output><button type="button" data-rstep="${n}" data-d="1" aria-label="More">+</button></div>
+      <button class="icon-btn" style="width:30px;height:30px" data-rdel="${n}" aria-label="Remove">${icon('trash', 14)}</button></div>`).join('')}</div>
+    <button class="btn btn-ghost btn-block" style="margin-top:10px" data-action="lib-open" data-mode="routine">${icon('plus', 16)} Add exercise</button>
+    <div class="list" style="margin-top:10px"><div class="li"><div class="grow"><p>Strength rounds</p><p class="xs muted">Repeats strength and core moves</p></div><div class="stepper"><button type="button" data-step="rounds" data-d="-1">−</button><output id="o-rounds">${S.fitness.rounds}</output><button type="button" data-step="rounds" data-d="1">+</button></div></div></div>
     <button class="btn btn-primary btn-block" style="margin-top:16px" data-action="sheet-close">Done</button>`, { onClose: render });
+  const reopen = () => { const e2 = sheetStack[sheetStack.length - 1]; e2.onClose = null; closeSheet(); openRoutineEditor(); };
   sh.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-step]'); if (!b) return;
-    const id = b.dataset.step, dlt = Number(b.dataset.d);
-    if (id === 'rounds') { S.fitness.rounds = clamp(S.fitness.rounds + dlt, 1, 3); $('#o-rounds').textContent = S.fitness.rounds; }
-    else { const lim = { pushups: [1, 60], squats: [1, 80], plank: [5, 180], walk: [1, 60], stretch: [1, 20] }[id]; t[id] = clamp(t[id] + dlt, ...lim); $('#o-' + id).textContent = t[id]; }
-    haptic(5); save();
+    const st = e.target.closest('[data-rstep]'), mv = e.target.closest('[data-rmove]'), dl = e.target.closest('[data-rdel]'), rd = e.target.closest('[data-step="rounds"]');
+    if (st) { const x = r[Number(st.dataset.rstep)], [lo, hi, step] = exLimits(x.id); x.target = clamp(x.target + Number(st.dataset.d) * step, lo, hi); $('#rs-' + st.dataset.rstep, sh).textContent = x.target; syncTargets(); save(); haptic(5); }
+    if (mv) { const n = Number(mv.dataset.rmove), m = n + Number(mv.dataset.d); if (m < 0 || m >= r.length) return; [r[n], r[m]] = [r[m], r[n]]; save(); reopen(); }
+    if (dl) { if (r.length <= 1) { toast('Keep at least one exercise.'); return; } r.splice(Number(dl.dataset.rdel), 1); save(); reopen(); }
+    if (rd) { S.fitness.rounds = clamp(S.fitness.rounds + Number(rd.dataset.d), 1, 3); $('#o-rounds', sh).textContent = S.fitness.rounds; save(); haptic(5); }
   });
+}
+/* ---------- exercise library: add to your routine, or to today's workout only ---------- */
+on('lib-open', (el) => {
+  const mode = el.dataset.mode, fromEditor = !!$('#rt-list'), have = new Set(mode === 'today' && WK ? WK.items.map(x => x.id) : routine().map(x => x.id));
+  openSheet(`${sheetHead('Exercises', mode === 'today' ? 'Added to today’s workout only.' : 'Added to your routine.')}
+    ${EX_CATS.map(c => `<p class="label" style="margin:14px 4px 8px">${c}</p><div class="lib-grid">${Object.entries(EXERCISES).filter(([, e]) => e.cat === c).map(([id, e]) => `<button class="lib-card ${have.has(id) ? 'added' : ''}" data-action="lib-add" data-id="${id}" data-mode="${mode}"><span class="ex-thumb lib-thumb">${exerciseAnim(id, 110)}</span><b>${e.name}</b><span class="xs muted">${unitLabel(id, e.def)}</span><span class="lib-tag">${have.has(id) ? icon('check', 13) + ' Added' : icon('plus', 13) + ' Add'}</span></button>`).join('')}</div>`).join('')}`, { onClose: () => { if (mode === 'routine') setTimeout(() => fromEditor ? openRoutineEditor() : render(), 60); } });
 });
+on('lib-add', (el) => {
+  const id = el.dataset.id, mode = el.dataset.mode;
+  if (mode === 'today' && WK) {
+    if (WK.items.some(x => x.id === id)) { toast('Already in today’s workout.'); return; }
+    WK.items.push({ id, target: EXERCISES[id].def, state: null, mod: S.fitness.mods[id] || 'standard', today: true }); closeSheet(); renderWorkout(); toast(`${EXERCISES[id].name} added for today.`); return;
+  }
+  const r = routine(); if (r.some(x => x.id === id)) { toast('Already in your routine.'); return; }
+  r.push({ id, target: EXERCISES[id].def }); syncTargets(); save(); haptic(10);
+  el.classList.add('added'); el.querySelector('.lib-tag').innerHTML = icon('check', 13) + ' Added'; toast(`${EXERCISES[id].name} added to your routine.`, 1600);
+});
+
 
 /* ============ FOCUS · ATTENTION RESET ============ */
 const TASK_CATS = ['Academic', 'Programming', 'Personal project', 'Reading', 'Other'];
@@ -2609,8 +2769,8 @@ on('export-ics', () => {
 
 /* ---------- goals & routine editors ---------- */
 const GOAL_PRESETS = [
-  ['abstain_both', 'Complete break from porn and masturbation', 'A full reset', { pornGoal: 'abstain', mbGoal: 'abstain' }],
-  ['abstain_track', 'Complete pornography abstinence', 'Masturbation tracked privately, never a relapse', { pornGoal: 'abstain', mbGoal: 'track' }],
+  ['abstain_both', 'Complete break from porn and masturbation', 'Either one resets the streak and clean days', { pornGoal: 'abstain', mbGoal: 'abstain' }],
+  ['abstain_track', 'Pornography only', 'Masturbation is logged privately but doesn\u2019t reset anything', { pornGoal: 'abstain', mbGoal: 'track' }],
   ['abstain_limit', 'Porn abstinence + my own boundary', 'Set a separate weekly limit for masturbation', { pornGoal: 'abstain', mbGoal: 'limit' }],
   ['reduce', 'Reduce pornography', 'A weekly limit, stepping down over time', { pornGoal: 'reduce', mbGoal: 'none' }],
 ];
