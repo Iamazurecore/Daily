@@ -875,7 +875,7 @@ function attentionScore(k) {
   const parts = [];
   if (ss.length) {
     const comp = ss.filter(s => s.status !== 'abandoned').length / ss.length;
-    const unint = avg(ss.map(s => clamp((s.longestRunSec || 0) / Math.max(60, s.plannedMin * 60), 0, 1)));
+    const unint = avg(ss.map(s => clamp((s.longestRunSec || 0) / Math.max(60, s.openEnded ? (s.actualSec || 0) : s.plannedMin * 60), 0, 1)));
     const per25 = avg(ss.map(s => ((s.wanders || 0) + (s.reaches || 0)) / Math.max(1, sessMins(s) / 25)));
     const distr = clamp(1 - per25 / 8, 0, 1);
     parts.push([comp, 30], [unint, 25], [distr, 10]);
@@ -2382,7 +2382,7 @@ function sessionRow(s) {
   const kindL = { deep: 'Deep work', start: 'Just Start', read: 'Reading', train: 'Training' }[s.kind] || 'Focus';
   return `<div class="entry"><div class="row between"><span class="row" style="gap:6px"><span class="tag">${kindL}</span><span class="tag" style="${s.status === 'abandoned' ? '' : 'color:var(--accent)'}">${s.status === 'abandoned' ? 'Ended early' : 'Completed'}</span></span><span class="xs muted">${fmtTime(s.startTs)}</span></div>
   <p class="small" style="margin-top:6px">${esc(s.objective || s.task || (s.reading && s.reading.title) || 'Untitled')}</p>
-  <p class="xs muted" style="margin-top:3px">${fmtMins(sessMins(s))} of ${s.plannedMin}m · longest focus ${fmtMins((s.longestRunSec || 0) / 60)} · wandered ${s.wanders || 0} · phone ${s.reaches || 0}</p></div>`;
+  <p class="xs muted" style="margin-top:3px">${fmtMins(sessMins(s))} ${s.openEnded ? '· no limit' : `of ${s.plannedMin}m`} · longest focus ${fmtMins((s.longestRunSec || 0) / 60)} · wandered ${s.wanders || 0} · phone ${s.reaches || 0}</p></div>`;
 }
 
 /* ---------- tasks ---------- */
@@ -2472,14 +2472,17 @@ on('js-go', () => {
 });
 
 /* ---------- reading duration: quick picks or any hours + minutes ---------- */
-const DUR_PRESETS = [15, 30, 60, 120, 180];
+const DUR_PRESETS = [0, 15, 30, 60, 120, 180]; // 0 = no limit: the clock counts up until you finish
+const OPEN_MAX_MIN = 8 * 60; // safety stop if a no-limit session is left running
+const durLabel = (m) => m === 0 ? 'No limit' : fmtDur(m);
+const durSummary = (m) => m === 0 ? 'Counts up from 0:00 until you tap Finish' : `${fmtDur(m)} · the timer runs even if the screen locks`;
 function durationPicker(cur) {
-  const preset = DUR_PRESETS.includes(cur), h = Math.floor(cur / 60), m = cur % 60;
-  return `<div class="field"><span>How long?</span>${chipGroup('rdur', [...DUR_PRESETS.map(x => [String(x), fmtDur(x)]), ['custom', 'Custom']], [preset ? String(cur) : 'custom'])}
+  const preset = DUR_PRESETS.includes(cur), h = Math.floor(cur / 60), m = cur % 60 || (cur ? 0 : 30);
+  return `<div class="field"><span>How long?</span>${chipGroup('rdur', [...DUR_PRESETS.map(x => [String(x), durLabel(x)]), ['custom', 'Custom']], [preset ? String(cur) : 'custom'])}
     <div id="rdur-custom" class="list" style="margin-top:10px" ${preset ? 'hidden' : ''}>
       <div class="li"><div class="grow"><p>Hours</p></div><div class="stepper"><button type="button" data-dstep="h" data-d="-1" aria-label="Fewer hours">−</button><output id="rdur-h">${h}</output><button type="button" data-dstep="h" data-d="1" aria-label="More hours">+</button></div></div>
       <div class="li"><div class="grow"><p>Minutes</p></div><div class="stepper"><button type="button" data-dstep="m" data-d="-1" aria-label="Fewer minutes">−</button><output id="rdur-m">${m}</output><button type="button" data-dstep="m" data-d="1" aria-label="More minutes">+</button></div></div>
-    </div><p class="xs muted" id="rdur-sum" style="margin-top:8px">${fmtDur(cur)} · the timer runs even if the screen locks</p></div>`;
+    </div><p class="xs muted" id="rdur-sum" style="margin-top:8px">${durSummary(cur)}</p></div>`;
 }
 function pickedMinutes(sh) {
   const v = chipValue(sh, 'rdur');
@@ -2488,13 +2491,13 @@ function pickedMinutes(sh) {
 }
 document.addEventListener('chipchange', (e) => {
   const sh = e.target.closest('.sheet'); if (!sh || !$('#rdur-custom', sh) || !e.target.closest('[data-chips="rdur"]')) return;
-  $('#rdur-custom', sh).hidden = chipValue(sh, 'rdur') !== 'custom'; $('#rdur-sum', sh).textContent = `${fmtDur(pickedMinutes(sh))} · the timer runs even if the screen locks`;
+  $('#rdur-custom', sh).hidden = chipValue(sh, 'rdur') !== 'custom'; $('#rdur-sum', sh).textContent = durSummary(pickedMinutes(sh));
 });
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-dstep]'); if (!b) return; const sh = b.closest('.sheet'), isH = b.dataset.dstep === 'h', o = $(isH ? '#rdur-h' : '#rdur-m', sh);
   let v = Number(o.textContent) + Number(b.dataset.d) * (isH ? 1 : 5);
   v = isH ? clamp(v, 0, 8) : (v < 0 ? 55 : v > 55 ? 0 : v);
-  o.textContent = v; haptic(5); $('#rdur-sum', sh).textContent = `${fmtDur(pickedMinutes(sh))} · the timer runs even if the screen locks`;
+  o.textContent = v; haptic(5); $('#rdur-sum', sh).textContent = durSummary(pickedMinutes(sh));
 });
 on('read-goal', () => {
   const opts = [10, 15, 20, 30, 45, 60, 90, 120, 180];
@@ -2508,7 +2511,7 @@ on('read-goal-save', () => { readPrefs().goal = Number(chipValue(topSheet(), 'rg
 let SESS = null, sessTimer = null, wakeLock = null;
 function elapsedSec(s = SESS) { return (s.activeMs + (s.running ? Date.now() - s.resumedAt : 0)) / 1000; }
 function beginSession(o) {
-  SESS = { id: uid(), startTs: Date.now(), kind: o.kind, task: o.task || '', taskId: o.taskId || '', objective: o.objective || '', plannedMin: o.plannedMin, energy: o.energy || '', phoneFree: !!o.phoneFree, reading: o.reading || null,
+  SESS = { id: uid(), startTs: Date.now(), kind: o.kind, task: o.task || '', taskId: o.taskId || '', objective: o.objective || '', plannedMin: o.plannedMin, openEnded: o.plannedMin === 0, energy: o.energy || '', phoneFree: !!o.phoneFree, reading: o.reading || null,
     activeMs: 0, resumedAt: Date.now(), running: true, wanders: 0, reaches: 0, runStart: 0, longestRunSec: 0, distractions: [], extended: 0, status: null };
   S.activeSession = SESS; save(); renderSession(); haptic(20);
   // keep the screen awake only when you're using the phone as the timer, not when it's in another room
@@ -2516,14 +2519,14 @@ function beginSession(o) {
 }
 function resumeActiveSession() { if (S.activeSession && !S.activeSession.status) { SESS = S.activeSession; renderSession(); } }
 function renderSession() {
-  const s = SESS, planned = s.plannedMin * 60, el = elapsedSec(), left = planned - el;
+  const s = SESS, planned = s.plannedMin * 60, el = elapsedSec(), left = planned - el, open = !!s.openEnded;
   const kindL = { deep: 'Deep work', start: 'Just Start', read: 'Reading', train: 'Training' }[s.kind];
-  openFull(`<div class="row between"><span class="eyebrow">${kindL}${s.phoneFree ? ' · phone-free' : ''}</span><button class="btn btn-quiet btn-sm" data-action="sess-end">End</button></div>
+  openFull(`<div class="row between"><span class="eyebrow">${kindL}${s.phoneFree ? ' · phone-free' : ''}</span><button class="btn btn-quiet btn-sm" data-action="sess-end">${open ? 'Finish' : 'End'}</button></div>
     <div style="flex:1;display:flex;flex-direction:column;justify-content:center;text-align:center;padding:20px 0">
       <p class="muted small">${esc(s.kind === 'read' ? (s.reading.title || 'Reading') : s.task)}</p>
       <p style="font-size:21px;font-weight:600;letter-spacing:-.015em;margin:8px auto 0;max-width:420px">${esc(s.objective)}</p>
-      <p class="timer-big" id="s-time" style="font-size:76px;margin:34px 0 14px" aria-live="off">${mmss(Math.max(0, left))}</p>
-      <div style="max-width:320px;width:100%;margin:0 auto">${bar(el / planned)}</div>
+      <p class="timer-big" id="s-time" style="font-size:76px;margin:34px 0 14px" aria-live="off">${open ? mmss(el) : mmss(Math.max(0, left))}</p>
+      ${open ? '<p class="xs muted">No limit · counting up. Tap Finish when you\u2019re done.</p>' : `<div style="max-width:320px;width:100%;margin:0 auto">${bar(el / planned)}</div>`}
       <p class="xs muted" style="margin-top:10px" id="s-status">${s.running ? 'Focusing' : 'Paused'} · ${s.wanders} wander${s.wanders === 1 ? '' : 's'} · ${s.reaches} phone</p>
     </div>
     <div class="grid2"><button class="btn btn-ghost" data-action="sess-wander">Mind wandered</button><button class="btn btn-ghost" data-action="sess-reach">Reached for phone</button></div>
@@ -2535,6 +2538,11 @@ function renderSession() {
 }
 function tickSession() {
   if (!SESS) return clearInterval(sessTimer);
+  if (SESS.openEnded) {
+    const el = elapsedSec(), t = $('#s-time'); if (t) t.textContent = mmss(Math.min(el, OPEN_MAX_MIN * 60));
+    if (el >= OPEN_MAX_MIN * 60 && SESS.running) { clearInterval(sessTimer); SESS.activeMs = OPEN_MAX_MIN * 60000; SESS.running = false; toast('Stopped at 8 hours. Saved what you read.', 3500); sessionWrapUp('completed'); }
+    return;
+  }
   const left = SESS.plannedMin * 60 - elapsedSec(); const t = $('#s-time'); if (t) t.textContent = mmss(Math.max(0, left));
   const b = $('.full .bar>i'); if (b) b.style.width = pct(elapsedSec() / (SESS.plannedMin * 60)) + '%';
   if (left <= 0 && SESS.running) { clearInterval(sessTimer); sessionTimeUp(); }
@@ -2558,6 +2566,7 @@ function sessionTimeUp() {
 }
 on('sess-extend', (el) => { SESS.extended += Number(el.dataset.m); SESS.plannedMin += Number(el.dataset.m); SESS.resumedAt = Date.now(); SESS.running = true; save(); renderSession(); });
 on('sess-end', async () => {
+  if (SESS.openEnded) { if (SESS.running) { SESS.activeMs += Date.now() - SESS.resumedAt; SESS.running = false; } SESS.activeMs = Math.min(SESS.activeMs, OPEN_MAX_MIN * 60000); haptic(20); sessionWrapUp('completed'); return; }
   const e = elapsedSec(), planned = SESS.plannedMin * 60;
   if (e >= planned * 0.8) { if (SESS.running) { SESS.activeMs += Date.now() - SESS.resumedAt; SESS.running = false; } sessionWrapUp('completed'); return; }
   const ok = await confirmSheet({ title: 'End this session early?', body: `You've focused for ${fmtMins(e / 60)}. It will be saved as ended early. That's useful information, not a failure.`, ok: 'End session' });
@@ -2691,7 +2700,7 @@ on('read-go', (el) => {
   if (!title) { $('#rs-err', sh).hidden = false; return; }
   if (!item) { item = { id: uid(), title, type: 'Book', total: '', progress: '', done: false }; S.readingItems.push(item); }
   const obj = $('#rs-obj', sh).value.trim(), pf = sh.querySelector('[name=phonefree]').checked, mins = pickedMinutes(sh);
-  if (mins < 5) { $('#rs-err', sh).textContent = 'Set at least 5 minutes.'; $('#rs-err', sh).hidden = false; return; }
+  if (mins !== 0 && mins < 5) { $('#rs-err', sh).textContent = 'Set at least 5 minutes, or choose No limit.'; $('#rs-err', sh).hidden = false; return; }
   readPrefs().mins = mins; save();
   closeAllSheets();
   beginSession({ kind: 'read', task: 'Reading', objective: obj || `Read ${title}`, plannedMin: mins, phoneFree: pf, reading: { itemId: item.id, title, objective: obj, progressTo: item.progress || '' } });
@@ -2852,7 +2861,7 @@ function viewProfile() {
   <div class="notice" style="margin-top:12px;line-height:1.6"><b>What RECLAIM does with your data:</b> everything stays in this browser on this device. No account, no server, no analytics, no ads, no third-party tracking. The coach runs locally. Nothing about your recovery or journal ever leaves the device unless you export it.</div>
   <p class="xs muted" style="margin:18px 4px;line-height:1.6">RECLAIM is a personal self-improvement tool. It is not medical, psychological or therapeutic care and does not diagnose any condition. If you're struggling, a GP or a qualified therapist can help.</p>
   <p class="xs faint" style="text-align:center;margin-top:20px">RECLAIM · Take back control. One decision at a time.</p>
-  <p class="xs faint" style="text-align:center;margin-top:6px">Version 15 Dec 16:14 · 3925dc</p>
+  <p class="xs faint" style="text-align:center;margin-top:6px">Version 15 Dec 16:32 · 2724d0</p>
   </div>`;
 }
 document.addEventListener('change', async (e) => {
