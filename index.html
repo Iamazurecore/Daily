@@ -449,7 +449,7 @@ details>summary::-webkit-details-marker{display:none}
 <div id="app" aria-live="polite"></div>
 <noscript><p style="padding:24px;color:#aaa">RECLAIM needs JavaScript enabled.</p></noscript>
 <script>
-const PUSH_CFG = {"repo": "Iamazurecore/Daily", "schedule": {"07": "morning", "12": "midday", "17": "afternoon", "21": "evening", "23": "lastcall"}, "timezone": "Europe/London"};
+const PUSH_CFG = {"repo": "Iamazurecore/Daily", "schedule": {"01:15": "latenight", "07": "morning", "12": "midday", "17": "afternoon", "21": "evening", "23": "lastcall"}, "timezone": "Europe/London"};
 /* ============ core: utils, dates, store, ui primitives ============ */
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
@@ -468,13 +468,17 @@ const ymd = (d = new Date()) => { d = new Date(d); return `${d.getFullYear()}-${
 const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const addDays = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
 const daysBetween = (a, b) => Math.round((parseYmd(b) - parseYmd(a)) / 86400000);
-const today = () => ymd();
+/* Your day ends at 4am, not midnight: anything done before 4am belongs to the evening before.
+   Check-ins, habits, workouts, reading, focus and logs all use this same day. */
+const DAY_CLOSE = 4 * 60;
+const dayOf = (ts) => { const d = new Date(ts); if (d.getHours() * 60 + d.getMinutes() < DAY_CLOSE) d.setDate(d.getDate() - 1); return ymd(d); };
+const today = () => nowMin() < DAY_CLOSE ? addDays(ymd(), -1) : ymd();
 const lastNDays = (n, end = today()) => Array.from({ length: n }, (_, i) => addDays(end, i - n + 1));
 const fmtDate = (s, o = { weekday: 'long', day: 'numeric', month: 'long' }) => parseYmd(s).toLocaleDateString(undefined, o);
 const fmtShort = (s) => parseYmd(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 const dow = (s) => parseYmd(s).toLocaleDateString(undefined, { weekday: 'narrow' });
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-const fmtWhen = (ts) => { const k = ymd(ts); const t = today(); const lbl = k === t ? 'Today' : k === addDays(t, -1) ? 'Yesterday' : fmtShort(k); return `${lbl}, ${fmtTime(ts)}`; };
+const fmtWhen = (ts) => { const k = dayOf(ts); const t = today(); const lbl = k === t ? 'Today' : k === addDays(t, -1) ? 'Yesterday' : fmtShort(k); return `${lbl}, ${fmtTime(ts)}`; };
 const toMin = (hhmm) => { if (!hhmm) return null; const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
 const fromMin = (m) => { m = ((Math.round(m) % 1440) + 1440) % 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
 const fmtClock = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); };
@@ -592,6 +596,7 @@ function rawIsEncrypted() { const r = lsGet(STORE_KEY); if (!r) return false; tr
 let saveTimer = null, saving = Promise.resolve();
 function save(immediate) {
   clearTimeout(saveTimer);
+  try { if (typeof syncStreakRule === 'function') syncStreakRule(); } catch (e) { console.warn(e); }
   const run = () => { saving = saving.then(persist).catch(e => console.warn('save failed', e)); return saving; };
   if (immediate) return run();
   saveTimer = setTimeout(run, 120);
@@ -765,7 +770,7 @@ const MILESTONES = [1, 3, 7, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365];
 /* ---------- lapses: ONE source of truth for clean days, porn-free counts and the streak ----------
    A day is "dirty" if, for that day, you logged pornography (setback log, check-in, interrupt or journal),
    or masturbation when your goal counts it. Logs made before 4am belong to the previous day. */
-function logDay(ts) { const d = new Date(ts); if (d.getHours() * 60 + d.getMinutes() < 4 * 60) d.setDate(d.getDate() - 1); return ymd(d); }
+const logDay = dayOf;
 const mbCounts = () => S.profile.mbGoal === 'abstain' || S.profile.mbGoal === 'limit';
 function lapses(k) {
   const d = peekDay(k), ci = d && d.checkin ? d.checkin : null;
@@ -811,8 +816,8 @@ function hourBucket(ts) { const h = new Date(ts).getHours(); if (h >= 23 || h < 
 function countBy(arr, fn) { const m = {}; arr.forEach(x => { const k = fn(x); if (k) m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); }
 function urgeEvents(days = 30) {
   const from = addDays(today(), -days + 1);
-  const u = S.urges.filter(x => ymd(x.ts) >= from).map(x => ({ ts: x.ts, feeling: x.feeling, acted: x.outcome === 'acted', where: '', src: 'interrupt' }));
-  const j = S.journal.filter(x => ymd(x.ts) >= from).map(x => ({ ts: x.ts, feeling: x.emotion, acted: x.acted, where: x.where, src: 'journal' }));
+  const u = S.urges.filter(x => dayOf(x.ts) >= from).map(x => ({ ts: x.ts, feeling: x.feeling, acted: x.outcome === 'acted', where: '', src: 'interrupt' }));
+  const j = S.journal.filter(x => dayOf(x.ts) >= from).map(x => ({ ts: x.ts, feeling: x.emotion, acted: x.acted, where: x.where, src: 'journal' }));
   return [...u, ...j];
 }
 
@@ -840,8 +845,8 @@ const ENERGY = {
   distracted: { label: 'Distracted', rec: (lv) => ({ mins: Math.min(lv, 10), kind: 'deep', why: 'Put your phone in another room first. Capture stray thoughts instead of acting on them.' }) },
 };
 const sessMins = (s) => (s.actualSec || 0) / 60;
-function sessionsOn(k) { return S.sessions.filter(s => ymd(s.startTs) === k && s.status); }
-function sessionsBetween(from, to) { return S.sessions.filter(s => s.status && ymd(s.startTs) >= from && ymd(s.startTs) <= to); }
+function sessionsOn(k) { return S.sessions.filter(s => dayOf(s.startTs) === k && s.status); }
+function sessionsBetween(from, to) { return S.sessions.filter(s => s.status && dayOf(s.startTs) >= from && dayOf(s.startTs) <= to); }
 function focusMinutes(k) { return sum(sessionsOn(k).map(sessMins)); }
 function readingMinutes(k) { return sum(sessionsOn(k).filter(s => s.kind === 'read').map(sessMins)); }
 function focusTarget() { const lv = TRAIN_LEVELS[S.attention.level - 1]; return Math.max(25, lv * 2); }
@@ -870,7 +875,7 @@ function scoreRange(n) { const ks = lastNDays(n); const v = ks.map(attentionScor
 
 function attentionProgress() {
   const lv = S.attention.level, mins = TRAIN_LEVELS[lv - 1];
-  const recent = S.sessions.filter(s => s.status && s.kind !== 'read' && ymd(s.startTs) >= addDays(today(), -6) && s.plannedMin >= mins && ymd(s.startTs) >= S.attention.levelSince);
+  const recent = S.sessions.filter(s => s.status && s.kind !== 'read' && dayOf(s.startTs) >= addDays(today(), -6) && s.plannedMin >= mins && dayOf(s.startTs) >= S.attention.levelSince);
   const qualified = recent.filter(s => s.status !== 'abandoned' && (s.wanders || 0) <= Math.max(2, Math.ceil(s.plannedMin / 8)) && (s.longestRunSec || 0) >= mins * 60 * 0.5);
   const atLevel = S.sessions.filter(s => s.status && s.kind !== 'read' && s.plannedMin >= mins).slice(-4);
   const compRate = atLevel.length ? atLevel.filter(s => s.status !== 'abandoned').length / atLevel.length : 0;
@@ -879,7 +884,7 @@ function attentionProgress() {
   const struggling = lv > 1 && lastTwo.length === 2 && lastTwo.every(s => s.status === 'abandoned' && s.plannedMin >= mins);
   return { lv, mins, qualified: qualified.length, need: 3, compRate, ready, struggling, next: TRAIN_LEVELS[lv] || null };
 }
-function abandonedRecently() { return S.sessions.filter(s => s.status === 'abandoned' && ymd(s.startTs) >= addDays(today(), -3)).length; }
+function abandonedRecently() { return S.sessions.filter(s => s.status === 'abandoned' && dayOf(s.startTs) >= addDays(today(), -3)).length; }
 
 /* ---------- screen time ---------- */
 function screenOn(k) { const d = peekDay(k); return d && d.screen != null ? Number(d.screen) : null; }
@@ -947,7 +952,7 @@ function challengeStatus(k) {
   const s = S.challenge.start; if (!s) return 'none';
   if (k > today()) return 'future';
   const c = completion(k);
-  const relapse = S.relapses.some(r => ymd(r.ts) === k);
+  const relapse = S.relapses.some(r => dayOf(r.ts) === k);
   if (k === today()) return c >= 0.8 ? 'done' : 'today';
   const prev = addDays(k, -1);
   const prevMissed = prev >= s && completion(prev) < 0.4;
@@ -1005,12 +1010,31 @@ function nextScheduleItem() {
 
 /* ---------- streak: strict by default (every commitment, every day) ---------- */
 const streakThreshold = () => (S.streak && S.streak.mode === 'standard') ? 0.8 : 1;
-const DAY_CLOSE = 4 * 60; // a day's check-in stays open until 4am the next morning
 const closeTs = (k) => { const d = parseYmd(addDays(k, 1)); d.setMinutes(DAY_CLOSE); return d.getTime(); };
-function checkinDay() { return nowMin() < DAY_CLOSE ? addDays(today(), -1) : today(); }
+function checkinDay() { return today(); } // the check-in day is simply your day (closes at 4am)
 const checkinOn = (k) => { const d = peekDay(k); return d && d.checkin ? d.checkin : null; };
 const checkinOnTime = (k) => { const c = checkinOn(k); return !!c && c.ts >= parseYmd(k).getTime() && c.ts < closeTs(k); };
-const commitmentsMet = (k) => activeHabits().length > 0 && completion(k) >= streakThreshold() - 1e-9;
+/* ---------- streak rules: you choose which habits your streak requires ----------
+   Each change is stored with the day it starts. A day is judged by the rules that were in force
+   on that day, so editing your rules never breaks or rewrites your streak. Check-in and staying
+   clean always count. */
+const streakIds = () => activeHabits().filter(h => h.streak !== false).map(h => h.id);
+function syncStreakRule() {
+  if (!S.streak || !S.profile || !S.profile.onboarded) return;
+  const R = S.streak.rules || (S.streak.rules = []), ids = streakIds(), last = R[R.length - 1];
+  if (last && last.ids.join(',') === ids.join(',')) return;
+  const from = R.length ? today() : ''; // base rule covers all history
+  if (last && last.from === from) last.ids = ids; else R.push({ from, ids });
+}
+function streakHabits(k) {
+  const R = S.streak && S.streak.rules;
+  if (!R || !R.length) return activeHabits();
+  let rule = R[0]; for (const r of R) if (r.from <= k) rule = r;
+  return rule.ids.map(id => S.habits.find(h => h.id === id)).filter(Boolean);
+}
+const streakRuled = () => !!(S.streak && S.streak.rules && S.streak.rules.length);
+function streakCompletion(k) { const hs = streakHabits(k); return hs.length ? hs.filter(h => isDone(k, h.id)).length / hs.length : 1; }
+const commitmentsMet = (k) => (streakHabits(k).length > 0 || streakRuled()) && streakCompletion(k) >= streakThreshold() - 1e-9;
 /* From the day check-ins began: a day counts only with an on-time check-in AND the commitment rule met.
    Days before that use the commitment rule alone, so existing history isn't rewritten. */
 const dayMeets = (k) => !lapses(k).dirty && ((S.streak && S.streak.since && k >= S.streak.since) ? (checkinOnTime(k) && commitmentsMet(k)) : commitmentsMet(k));
@@ -1025,8 +1049,8 @@ function streakStats() {
   const y = addDays(t, -1); let lost = 0;
   if (y >= start && !dayMeets(y)) { for (let k = addDays(y, -1); k >= start; k = addDays(k, -1)) { if (dayMeets(k)) lost++; else break; } }
   if (missedToday || lapsedToday) lost = prior;
-  const hs = activeHabits(), done = hs.filter(h => isDone(t, h.id)).length, need = Math.ceil(hs.length * th - 1e-9);
-  return { day: t, lateNight: t !== today(), lapsedToday, current, prior, best, todayMet, checkedIn, missedToday, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
+  const hs = streakHabits(t), done = hs.filter(h => isDone(t, h.id)).length, need = Math.ceil(hs.length * th - 1e-9);
+  return { day: t, lateNight: nowMin() < DAY_CLOSE, lapsedToday, current, prior, best, todayMet, checkedIn, missedToday, done, total: hs.length, need, left: Math.max(0, need - done), lost, metDays: met, tracked: n, mode: th === 1 ? 'strict' : 'standard' };
 }
 function untilDeadline() { const mins = Math.max(0, Math.round((closeTs(checkinDay()) - Date.now()) / 60000)); return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`; }
 
@@ -1067,13 +1091,13 @@ function coachInsights() {
     };
     if (feel && feel[1] >= 2 && recs[feel[0]]) add('pattern', `Main trigger: ${feel[0].toLowerCase()}`, recs[feel[0]]);
   }
-  const u14 = S.urges.filter(x => ymd(x.ts) >= addDays(t, -13) && x.outcome);
+  const u14 = S.urges.filter(x => dayOf(x.ts) >= addDays(t, -13) && x.outcome);
   if (u14.length >= 3) {
     const okRate = u14.filter(x => x.outcome !== 'acted').length / u14.length;
     if (okRate >= 0.6) add('good', 'The Interrupt is working for you', `You got through ${Math.round(okRate * 100)}% of the urges you interrupted in the last two weeks. Open it early. It works best before the urge peaks.`);
   }
   // relapse adjustments
-  const rel = S.relapses.filter(r => ymd(r.ts) >= addDays(t, -30));
+  const rel = S.relapses.filter(r => dayOf(r.ts) >= addDays(t, -30));
   if (rel.length >= 2) {
     const adj = rel.map(r => r.adjustment).filter(Boolean).slice(-2);
     add('pattern', 'Your own adjustments', `You've logged ${plural(rel.length, 'setback')} this month. These are the fixes you wrote down: ${adj.length ? adj.map(a => `“${esc(a)}”`).join(' and ') : 'none yet'}. Pick one and make it real today.`);
@@ -1114,17 +1138,17 @@ function coachInsights() {
     if (d >= 10) add('pattern', 'Screen time and attention move together', `On days you stay under your screen target, your Attention Score is ${Math.round(d)} points higher on average.`);
   }
   // energy
-  const en7 = S.sessions.filter(s => s.energy && ymd(s.startTs) >= addDays(t, -6));
+  const en7 = S.sessions.filter(s => s.energy && dayOf(s.startTs) >= addDays(t, -6));
   const tired = en7.filter(s => s.energy === 'exhausted' || s.energy === 'slightly').length;
   if (tired >= 3) add('suggest', 'You often start tired', `${tired} of your recent check-ins were tired or exhausted. Schedule your hardest focus block for when you're freshest${p.shiftEnd ? ', likely before your shift' : ', usually the morning'}, and treat tired sessions as short and light.`);
-  const resist = S.sessions.filter(s => ymd(s.startTs) >= addDays(t, -6) && ['unmotivated', 'overwhelmed'].includes(s.energy)).length;
+  const resist = S.sessions.filter(s => dayOf(s.startTs) >= addDays(t, -6) && ['unmotivated', 'overwhelmed'].includes(s.energy)).length;
   if (resist >= 3) add('suggest', 'Starting is the friction point', 'You often feel unmotivated or overwhelmed before you begin. Write tomorrow’s first objective tonight, so the morning starts with a decision already made.');
   // reading
-  const lastRead = S.sessions.filter(s => s.kind === 'read' && s.status).map(s => ymd(s.startTs)).sort().pop();
+  const lastRead = S.sessions.filter(s => s.kind === 'read' && s.status).map(s => dayOf(s.startTs)).sort().pop();
   if (daysBetween(p.startDate, t) >= 4 && (!lastRead || daysBetween(lastRead, t) >= 4)) add('suggest', 'Reading has slipped', 'No reading session in 4+ days. Open Reading mode for just 10 minutes with your phone in another room.', ['Open reading mode', 'go-read']);
   // persistent difficulty: gentle, non-diagnostic
   const scored = lastNDays(21).map(attentionScore).filter(x => x !== null);
-  const drained = S.sessions.filter(s => ymd(s.startTs) >= addDays(t, -20) && ['exhausted', 'overwhelmed'].includes(s.energy)).length;
+  const drained = S.sessions.filter(s => dayOf(s.startTs) >= addDays(t, -20) && ['exhausted', 'overwhelmed'].includes(s.energy)).length;
   if (scored.length >= 12 && avg(scored) < 35 && drained >= 6) add('care', 'A note on persistent difficulty', 'Concentration has been consistently hard for three weeks, often with exhaustion or overwhelm. That can have many causes: sleep, stress, workload, health. If it’s significantly affecting your daily life, it’s worth discussing with a GP or healthcare professional. That isn’t a judgement. It’s a sensible next step.');
   // positive streaks
   const rs = recoveryStats();
@@ -1144,7 +1168,7 @@ function weeklyReview(offset = 0) {
     const scr = keys.map(screenOn).filter(x => x != null);
     return {
       habits: Math.round(avg(keys.filter(k => k >= S.profile.startDate && k <= today()).map(completion)) * 100) || 0,
-      urges: urgeEvents(400).filter(e => ymd(e.ts) >= from && ymd(e.ts) <= to).length,
+      urges: urgeEvents(400).filter(e => dayOf(e.ts) >= from && dayOf(e.ts) <= to).length,
       workouts: workoutsBetween(from, to).length,
       focus: Math.round(sum(sess.map(sessMins))),
       sessions: sess.filter(s => s.status !== 'abandoned').length,
@@ -1155,7 +1179,7 @@ function weeklyReview(offset = 0) {
       tasksDone: S.tasks.filter(t => t.done && t.doneTs && ymd(t.doneTs) >= from && ymd(t.doneTs) <= to).length,
       screen: scr.length ? Math.round(avg(scr)) : null,
       attention: sc.length ? Math.round(avg(sc)) : null,
-      relapses: S.relapses.filter(r => r.kind === 'porn' && ymd(r.ts) >= from && ymd(r.ts) <= to).length,
+      relapses: S.relapses.filter(r => r.kind === 'porn' && dayOf(r.ts) >= from && dayOf(r.ts) <= to).length,
     };
   };
   return { cur: m(ks), prev: m(prevKs), from: ks[0], to: ks[6] };
@@ -1500,7 +1524,7 @@ function viewHome() {
     ${habits.map(h => { const on_ = isDone(k, h.id), auto = !d.habits[h.id] && d.auto[h.id]; return `
       <button class="li habit" role="checkbox" aria-checked="${on_}" data-action="toggle-habit" data-id="${h.id}">
         <span class="check">${icon('check', 15, 'stroke="#fff" stroke-width="2.6"')}</span>
-        <span class="grow"><p class="habit-title">${esc(habitTitle(h))}</p>${auto ? '<p class="xs accent">Done automatically from your activity</p>' : ''}</span>
+        <span class="grow"><p class="habit-title">${esc(habitTitle(h))}</p>${auto ? '<p class="xs accent">Done automatically from your activity</p>' : h.streak === false ? '<p class="xs muted">Optional · not part of your streak</p>' : ''}</span>
       </button>`; }).join('')}
   </div>
 
@@ -1514,7 +1538,7 @@ function viewHome() {
   ${topTasks.length ? `<div class="section-title"><h2>Top priorities</h2><button class="link" data-action="go" data-tab="focus">All</button></div>
   <div class="list">${topTasks.map(taskRow).join('')}</div>` : ''}
 
-  ${remindersSection()}
+  ${backupNudge()}${remindersSection()}
 
   <div class="section-title"><h2>Next up</h2><button class="link" data-action="show-schedule">Your day</button></div>
   <div class="list"><button class="li" data-action="show-schedule"><span class="pill num" style="min-width:74px;justify-content:center">${fmtClock(next.time)}</span><div class="grow"><p style="font-weight:600">${next.title}</p><p class="xs muted">${next.desc}</p></div></button></div>
@@ -1551,9 +1575,21 @@ function rankUp(r) {
 }
 
 /* ---------- streak detail ---------- */
+/* everything lives only on this phone, so nudge a backup about once a month */
+function backupDue() {
+  const now = Date.now(), DAY = 86400000;
+  if (S.backupSnooze && now < S.backupSnooze) return false;
+  if (S.lastBackup) return now - S.lastBackup > 30 * DAY;
+  return daysBetween(S.profile.startDate, today()) >= 14;
+}
+const backupNudge = () => !backupDue() ? '' : `<div class="card" style="margin-top:14px"><div class="row" style="gap:12px;align-items:flex-start"><span class="rem-bell">${icon('dl', 16)}</span><div class="grow"><p style="font-weight:600">Back up your progress</p>
+  <p class="xs muted" style="margin-top:2px">${S.lastBackup ? `Last backup ${fmtShort(dayOf(S.lastBackup))}.` : 'You haven’t made a backup yet.'} Everything is stored only on this phone. If the app is removed, it’s gone.</p></div></div>
+  <div class="grid2" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-action="backup-later">Later</button><button class="btn btn-accent btn-sm" data-action="export">Back up now</button></div></div>`;
+on('backup-later', () => { S.backupSnooze = Date.now() + 7 * 86400000; save(); render(); });
+
 on('streak-info', () => {
   const st = streakStats(), start = S.profile.startDate, end = today();
-  const first = weekStart(addDays(end, -34));
+  const first = addDays(weekStart(end), -28); // 5 full weeks ending with this week
   const cells = Array.from({ length: 35 }, (_, i) => addDays(first, i)).map(k => {
     if (k > end) return '<i class="fut"></i>';
     if (k < start) return '<i></i>';
@@ -1567,12 +1603,27 @@ on('streak-info', () => {
     <div class="card" style="margin-top:10px"><div class="row between" style="margin-bottom:10px"><p class="small" style="font-weight:600">Last 5 weeks</p>${rate !== null ? `<span class="xs muted">${rate}% of days kept</span>` : ''}</div>
       <div class="heat">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<span class="xs faint" style="text-align:center">${x}</span>`).join('')}${cells}</div>
       <div class="row" style="gap:14px;margin-top:12px"><span class="xs muted"><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--accent-strong);vertical-align:-1px"></i> Kept</span><span class="xs muted"><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:rgba(255,105,97,.4);vertical-align:-1px"></i> Missed</span></div></div>
+    <p class="label" style="margin:20px 4px 8px">What your streak requires</p>
+    <div class="list">
+      <div class="li"><div class="grow"><p>Check in before 4am</p><p class="xs muted">Always required</p></div><span class="tag">Always</span></div>
+      ${S.profile.pornGoal ? `<div class="li"><div class="grow"><p>${mbCounts() ? 'Stay clean' : 'Stay porn-free'}</p><p class="xs muted">A log resets the streak. Set in Recovery goal</p></div><span class="tag">Always</span></div>` : ''}
+      ${activeHabits().filter(h => !['porn', 'mb'].includes(h.id)).map(h => `<div class="li"><div class="grow"><p>${esc(habitTitle(h))}</p><p class="xs muted">${h.streak !== false ? 'Required for your streak' : 'Optional · still on your checklist'}</p></div>${toggle('sr-' + h.id, h.streak !== false)}</div>`).join('')}
+    </div>
+    <p class="xs muted" style="margin:8px 4px 0">Changes count from today. Past days keep the rules they had, so editing never breaks your streak. Busy week? Switch some off, then back on later.</p>
     <p class="label" style="margin:20px 4px 8px">Rules</p>
     <div class="seg" style="margin-bottom:10px"><button aria-selected="${st.mode === 'strict'}" data-action="streak-mode" data-v="strict">Strict</button><button aria-selected="${st.mode !== 'strict'}" data-action="streak-mode" data-v="standard">Standard</button></div>
     <div class="notice">${st.mode === 'strict'
       ? '<b>Strict.</b> Each day you must check in (it stays open until <b>4am</b> the next morning): answer honestly, write how the day went, and have every commitment ticked. Miss the check-in or a commitment and the streak resets to zero. Your best streak and full history are never erased.'
       : '<b>Standard.</b> Check in (open until <b>4am</b>) with at least 80% of commitments done. More forgiving, but missing the check-in still resets the streak.'}</div>`);
   enhanceSegs(sh);
+  sh.addEventListener('change', (e) => {
+    const n = e.target.name; if (!n || !n.startsWith('sr-')) return;
+    const h = S.habits.find(x => x.id === n.slice(3)); if (!h) return;
+    h.streak = e.target.checked; save(); haptic(6);
+    const sub = e.target.closest('.li').querySelector('.xs'); if (sub) sub.textContent = h.streak ? 'Required for your streak' : 'Optional · still on your checklist';
+    toast(h.streak ? 'Counts toward your streak from today.' : 'Optional from today. Your streak is safe.', 1800);
+  });
+  sheetStack[sheetStack.length - 1].onClose = render;
 });
 on('streak-mode', async (el) => {
   const v = el.dataset.v; if (S.streak.mode === v) return;
@@ -1672,7 +1723,7 @@ function discRecovery() {
   const rs = recoveryStats(), p = S.profile, ev = urgeEvents(30);
   const goalTxt = { abstain: 'Complete abstinence from pornography', reduce: `Reduce pornography to ${p.pornLimit}× per week or less` }[p.pornGoal];
   const mbTxt = { none: 'Masturbation not tracked', track: 'Masturbation tracked privately and neutrally', limit: `Personal boundary: ${p.mbLimit}× per week or less`, abstain: 'Break from masturbation' }[p.mbGoal];
-  const hist = lastNDays(14).map(k => ev.filter(e => ymd(e.ts) === k).length);
+  const hist = lastNDays(14).map(k => ev.filter(e => dayOf(e.ts) === k).length);
   const recent = [...S.urges.map(u => ({ ...u, t: 'urge' })), ...S.relapses.map(r => ({ ...r, t: 'relapse' })), ...S.journal.map(j => ({ ...j, t: 'journal' }))].sort((a, b) => b.ts - a.ts).slice(0, 6);
   return `
   <div class="card accent-card">
@@ -2444,7 +2495,8 @@ function beginSession(o) {
   SESS = { id: uid(), startTs: Date.now(), kind: o.kind, task: o.task || '', taskId: o.taskId || '', objective: o.objective || '', plannedMin: o.plannedMin, energy: o.energy || '', phoneFree: !!o.phoneFree, reading: o.reading || null,
     activeMs: 0, resumedAt: Date.now(), running: true, wanders: 0, reaches: 0, runStart: 0, longestRunSec: 0, distractions: [], extended: 0, status: null };
   S.activeSession = SESS; save(); renderSession(); haptic(20);
-  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => wakeLock = l).catch(() => { }); } catch { }
+  // keep the screen awake only when you're using the phone as the timer, not when it's in another room
+  if (!SESS.phoneFree) try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => wakeLock = l).catch(() => { }); } catch { }
 }
 function resumeActiveSession() { if (S.activeSession && !S.activeSession.status) { SESS = S.activeSession; renderSession(); } }
 function renderSession() {
@@ -2478,6 +2530,8 @@ on('sess-capture', () => { const i = $('#s-capture'), v = i.value.trim(); if (!v
 on('sess-pause', () => { if (SESS.running) { SESS.activeMs += Date.now() - SESS.resumedAt; SESS.running = false; } else { SESS.resumedAt = Date.now(); SESS.running = true; } S.activeSession = SESS; save(); renderSession(); });
 function sessionTimeUp() {
   if (SESS.running) { SESS.activeMs += Date.now() - SESS.resumedAt; SESS.running = false; }
+  // never count time after the timer ended (e.g. phone locked or app closed when it finished)
+  SESS.activeMs = Math.min(SESS.activeMs, SESS.plannedMin * 60000); S.activeSession = SESS; save();
   haptic(60);
   if (SESS.kind === 'start' && !SESS.extended) {
     openFull(`<div style="flex:1;display:flex;flex-direction:column;justify-content:center"><p class="eyebrow">Five minutes done</p><p class="big-q">You started. That was the hard part.</p><p class="t2">If it feels okay, keep going. If not, stopping here still counts as a completed session.</p></div>
@@ -2497,7 +2551,7 @@ on('sess-end', async () => {
 });
 on('sess-finish', (el) => sessionWrapUp(el.dataset.st));
 function sessionWrapUp(status) {
-  clearInterval(sessTimer); SESS.status = status; SESS.actualSec = Math.round(elapsedSec()); SESS.longestRunSec = Math.max(SESS.longestRunSec, SESS.actualSec - SESS.runStart); SESS.endTs = Date.now();
+  clearInterval(sessTimer); try { if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch { } SESS.status = status; SESS.actualSec = Math.round(elapsedSec()); SESS.longestRunSec = Math.max(SESS.longestRunSec, SESS.actualSec - SESS.runStart); SESS.endTs = Date.now();
   const s = SESS;
   const reading = s.kind === 'read';
   openFull(`<p class="eyebrow">${status === 'abandoned' ? 'Session ended' : 'Session complete'}</p>
@@ -2665,7 +2719,7 @@ function insightsOverview() {
     return `${rangeSeg()}<div class="card" style="margin-top:14px">${empty('Your insights will build here', 'Complete your checklist, log a workout or run a focus session. Charts only ever use what you record. Nothing is estimated or invented.')}</div>`;
   }
   const comp = ks.map(k => k >= S.profile.startDate && k <= today() ? Math.round(completion(k) * 100) : null);
-  const urges = ks.map(k => urgeEvents(400).filter(e => ymd(e.ts) === k).length);
+  const urges = ks.map(k => urgeEvents(400).filter(e => dayOf(e.ts) === k).length);
   const scr = ks.map(screenOn), wk = ks.map(k => S.workouts.some(w => w.date === k && !w.rest) ? 1 : 0), foc = ks.map(k => Math.round(focusMinutes(k)));
   const bed = ks.map(bedMin), ev = urgeEvents(n), sc = sleepConsistency(n);
   const rs = recoveryStats();
@@ -2742,6 +2796,7 @@ function viewProfile() {
     <button class="li" style="width:100%;text-align:left" data-action="edit-goals"><div class="grow"><p>Recovery goal</p><p class="xs muted">${{ abstain: 'Complete porn abstinence', reduce: 'Reduce porn' }[p.pornGoal]} · ${{ none: 'masturbation not tracked', track: 'masturbation tracked neutrally', limit: `boundary ${p.mbLimit}/week`, abstain: 'break from masturbation' }[p.mbGoal]}</p></div>${icon('chev', 16, 'class="faint"')}</button>
     <button class="li" style="width:100%;text-align:left" data-action="edit-routine"><div class="grow"><p>Daily routine</p><p class="xs muted">Wake ${fmtClock(p.wake)} · sleep ${fmtClock(p.sleep)} · ${p.exerciseMins} min exercise${p.shiftEnd ? ` · shift ends ${fmtClock(p.shiftEnd)}` : ''}</p></div>${icon('chev', 16, 'class="faint"')}</button>
     <button class="li" style="width:100%;text-align:left" data-action="show-schedule"><div class="grow"><p>Generated schedule</p><p class="xs muted">Built from your routine</p></div>${icon('chev', 16, 'class="faint"')}</button>
+    <button class="li" style="width:100%;text-align:left" data-action="streak-info"><div class="grow"><p>Streak rules</p><p class="xs muted">${S.streak.mode === 'strict' ? 'Strict' : 'Standard'} · ${streakIds().length} habit${streakIds().length === 1 ? '' : 's'} required</p></div>${icon('chev', 16, 'class="faint"')}</button>
     <button class="li" style="width:100%;text-align:left" data-action="edit-habits"><div class="grow"><p>Checklist habits</p><p class="xs muted">${activeHabits().length} active</p></div>${icon('chev', 16, 'class="faint"')}</button>
   </div>
 
@@ -2865,7 +2920,7 @@ on('routine-save', () => {
 });
 
 /* ---------- data ---------- */
-on('export', () => { const data = JSON.parse(JSON.stringify(S)); if (data.reminderSync) data.reminderSync.token = ''; download(`reclaim-backup-${today()}.json`, JSON.stringify({ app: 'RECLAIM', exported: new Date().toISOString(), data }, null, 2)); toast('Backup downloaded. It is not encrypted.'); });
+on('export', () => { const data = JSON.parse(JSON.stringify(S)); if (data.reminderSync) data.reminderSync.token = ''; download(`reclaim-backup-${today()}.json`, JSON.stringify({ app: 'RECLAIM', exported: new Date().toISOString(), data }, null, 2)); S.lastBackup = Date.now(); S.backupSnooze = 0; save(); render(); toast('Backup downloaded. Keep it somewhere safe, like Files or iCloud. It is not encrypted.', 3600); });
 async function importData(file) {
   try {
     if (file.size > 20 * 1024 * 1024) throw new Error('too large');
@@ -4370,7 +4425,7 @@ function dailyVerse(k = today()) {
   let pool = VERSES.filter(v => !used.has(v.ref)); if (!pool.length) pool = VERSES.slice();
   const y = addDays(k, -1);
   const prefer = [];
-  if (S.relapses.some(r => ymd(r.ts) >= y)) prefer.push('difficult');
+  if (S.relapses.some(r => dayOf(r.ts) >= y)) prefer.push('difficult');
   if (urgeEvents(2).length) prefer.push('temptation', 'selfcontrol');
   if (abandonedRecently() >= 2) prefer.push('motivation', 'discipline');
   const rot = Object.keys(SCRIPTURE_CATS); prefer.push(rot[daysBetween('2026-01-01', k) % rot.length]);

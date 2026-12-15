@@ -3,6 +3,7 @@
   "subject": "https://iamazurecore.github.io/Daily/",
   "timezone": "Europe/London",
   "schedule": {
+    "01:15": "latenight",
     "07": "morning",
     "12": "midday",
     "17": "afternoon",

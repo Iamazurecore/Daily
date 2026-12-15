@@ -3,7 +3,7 @@ on:
   schedule:
     # Backup only: cron-job.org triggers this every 5 minutes. Daily notifications (push/config.json,
     # London time) are sent once each; personal reminders are sent in the 5-minute tick they fall in.
-    - cron: '*/10 6-23 * * *'
+    - cron: '*/10 0-2,6-23 * * *'
   workflow_dispatch:
     inputs:
       slot:
