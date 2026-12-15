@@ -478,7 +478,11 @@ const fmtWhen = (ts) => { const k = ymd(ts); const t = today(); const lbl = k ==
 const toMin = (hhmm) => { if (!hhmm) return null; const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
 const fromMin = (m) => { m = ((Math.round(m) % 1440) + 1440) % 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
 const fmtClock = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); };
-const mmss = (sec) => { sec = Math.max(0, Math.round(sec)); return `${pad(Math.floor(sec / 60))}:${pad(sec % 60)}`; };
+const mmss = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? `${h}:${pad(m)}:${pad(sec % 60)}` : `${pad(m)}:${pad(sec % 60)}`; };
+/* reading preferences: daily goal + last chosen session length */
+function readPrefs() { if (!S.readPrefs) S.readPrefs = { goal: 10, mins: 15 }; return S.readPrefs; }
+const readingGoal = () => readPrefs().goal || 10;
+const fmtDur = (m) => { const h = Math.floor(m / 60), r = m % 60; return h ? `${h} h${r ? ` ${r} min` : ''}` : `${r} min`; };
 const fmtMins = (m) => { m = Math.round(m || 0); if (m < 60) return `${m}m`; const h = Math.floor(m / 60), r = m % 60; return r ? `${h}h ${r}m` : `${h}h`; };
 function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
 const weekStart = (s = today()) => { const d = parseYmd(s); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return ymd(d); };
@@ -618,6 +622,7 @@ function activeHabits() {
   return S.habits.filter(h => h.active && !(h.id === 'mb' && S.profile.mbGoal === 'none')).sort((a, b) => a.order - b.order);
 }
 function habitTitle(h) {
+  if (h.id === 'read') return `Read for at least ${fmtDur(readingGoal())}`;
   if (h.id === 'mb') {
     const g = S.profile.mbGoal;
     if (g === 'abstain') return 'No masturbation today';
@@ -856,7 +861,7 @@ function attentionScore(k) {
   }
   const planned = S.tasks.filter(t => t.date === k);
   if (planned.length) parts.push([planned.filter(t => t.done).length / planned.length, 20]);
-  const readWin = lastNDays(7, k).filter(d => readingMinutes(d) >= 10).length / 7;
+  const readWin = lastNDays(7, k).filter(d => readingMinutes(d) >= readingGoal()).length / 7;
   parts.push([readWin, 15]);
   const w = sum(parts.map(p => p[1]));
   return Math.round(sum(parts.map(([v, wt]) => v * wt)) / w * 100);
@@ -1464,7 +1469,7 @@ function viewHome() {
     if (h >= 21) return ['Wind down. Phone out of the bedroom.', null];
     if (fm < 5) return ['Just Start: five minutes on your objective', 'just-start'];
     if (fm < focusTarget()) return [`Focus session · ${ap.mins} minutes`, 'start-focus'];
-    if (rd < 10) return ['Read for 10 minutes', 'go-read'];
+    if (rd < readingGoal()) return [`Read for ${fmtDur(readingGoal())}`, 'go-read'];
     return ['Focus target reached. Rest well.', null];
   })();
   return `<div class="view">
@@ -1619,7 +1624,7 @@ function openHabitEditor() {
           <button class="icon-btn" style="width:28px;height:24px;border:0;background:none" data-action="habit-move" data-id="${h.id}" data-dir="-1" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>${icon('up', 16)}</button>
           <button class="icon-btn" style="width:28px;height:24px;border:0;background:none" data-action="habit-move" data-id="${h.id}" data-dir="1" aria-label="Move down" ${i === list.length - 1 ? 'disabled' : ''}>${icon('down', 16)}</button>
         </div>
-        <div class="grow">${h.builtin && ['mb', 'porn', 'move'].includes(h.id) ? `<p>${esc(habitTitle(h))}</p><p class="xs muted">Wording follows your goals</p>` : `<input class="input" style="padding:9px 11px" data-habit-title="${h.id}" value="${esc(h.title)}" maxlength="80">`}</div>
+        <div class="grow">${h.builtin && ['mb', 'porn', 'move', 'read'].includes(h.id) ? `<p>${esc(habitTitle(h))}</p><p class="xs muted">Wording follows your goals</p>` : `<input class="input" style="padding:9px 11px" data-habit-title="${h.id}" value="${esc(h.title)}" maxlength="80">`}</div>
         ${toggle('h-' + h.id, h.active, 'Active')}
         ${h.builtin ? '' : `<button class="icon-btn" data-action="habit-del" data-id="${h.id}" aria-label="Delete">${icon('trash', 16)}</button>`}
       </div>`).join('')}</div>
@@ -2399,6 +2404,39 @@ on('js-go', () => {
   closeAllSheets(); beginSession({ kind: 'start', task, objective: obj, plannedMin: 5, energy: '', phoneFree: false });
 });
 
+/* ---------- reading duration: quick picks or any hours + minutes ---------- */
+const DUR_PRESETS = [15, 30, 60, 120, 180];
+function durationPicker(cur) {
+  const preset = DUR_PRESETS.includes(cur), h = Math.floor(cur / 60), m = cur % 60;
+  return `<div class="field"><span>How long?</span>${chipGroup('rdur', [...DUR_PRESETS.map(x => [String(x), fmtDur(x)]), ['custom', 'Custom']], [preset ? String(cur) : 'custom'])}
+    <div id="rdur-custom" class="list" style="margin-top:10px" ${preset ? 'hidden' : ''}>
+      <div class="li"><div class="grow"><p>Hours</p></div><div class="stepper"><button type="button" data-dstep="h" data-d="-1" aria-label="Fewer hours">−</button><output id="rdur-h">${h}</output><button type="button" data-dstep="h" data-d="1" aria-label="More hours">+</button></div></div>
+      <div class="li"><div class="grow"><p>Minutes</p></div><div class="stepper"><button type="button" data-dstep="m" data-d="-1" aria-label="Fewer minutes">−</button><output id="rdur-m">${m}</output><button type="button" data-dstep="m" data-d="1" aria-label="More minutes">+</button></div></div>
+    </div><p class="xs muted" id="rdur-sum" style="margin-top:8px">${fmtDur(cur)} · the timer runs even if the screen locks</p></div>`;
+}
+function pickedMinutes(sh) {
+  const v = chipValue(sh, 'rdur');
+  if (v && v !== 'custom') return Number(v);
+  return Number($('#rdur-h', sh).textContent) * 60 + Number($('#rdur-m', sh).textContent);
+}
+document.addEventListener('chipchange', (e) => {
+  const sh = e.target.closest('.sheet'); if (!sh || !$('#rdur-custom', sh) || !e.target.closest('[data-chips="rdur"]')) return;
+  $('#rdur-custom', sh).hidden = chipValue(sh, 'rdur') !== 'custom'; $('#rdur-sum', sh).textContent = `${fmtDur(pickedMinutes(sh))} · the timer runs even if the screen locks`;
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-dstep]'); if (!b) return; const sh = b.closest('.sheet'), isH = b.dataset.dstep === 'h', o = $(isH ? '#rdur-h' : '#rdur-m', sh);
+  let v = Number(o.textContent) + Number(b.dataset.d) * (isH ? 1 : 5);
+  v = isH ? clamp(v, 0, 8) : (v < 0 ? 55 : v > 55 ? 0 : v);
+  o.textContent = v; haptic(5); $('#rdur-sum', sh).textContent = `${fmtDur(pickedMinutes(sh))} · the timer runs even if the screen locks`;
+});
+on('read-goal', () => {
+  const opts = [10, 15, 20, 30, 45, 60, 90, 120, 180];
+  openSheet(`${sheetHead('Daily reading goal', 'Counts toward your reading streak and checklist.')}
+    ${chipGroup('rgoal', opts.map(x => [String(x), fmtDur(x)]), [String(readingGoal())])}
+    <button class="btn btn-primary btn-block" style="margin-top:16px" data-action="read-goal-save">Save</button>`);
+});
+on('read-goal-save', () => { readPrefs().goal = Number(chipValue(topSheet(), 'rgoal') || 10); save(); closeSheet(); render(); toast(`Daily reading goal: ${fmtDur(readingGoal())}`); });
+
 /* ---------- active session engine (distraction-free) ---------- */
 let SESS = null, sessTimer = null, wakeLock = null;
 function elapsedSec(s = SESS) { return (s.activeMs + (s.running ? Date.now() - s.resumedAt : 0)) / 1000; }
@@ -2493,7 +2531,7 @@ on('sess-save', () => {
   if (s.phoneFree) { const d = day(); if (S.digital.routines.work) d.boundaries.work = true; }
   delete s.running; delete s.resumedAt;
   S.sessions.push(s); S.activeSession = null;
-  if (readingMinutes(today()) >= 10) setAuto('read', true);
+  if (readingMinutes(today()) >= readingGoal()) setAuto('read', true);
   save(); try { wakeLock && wakeLock.release(); } catch { } wakeLock = null;
   SESS = null; closeFull();
   const ap = attentionProgress();
@@ -2546,14 +2584,14 @@ on('train-go', () => { const sh = topSheet(), t = $('#tr-task').value.trim(), o 
 function focusRead() {
   const k = today(), ks = lastNDays(14), mins = ks.map(readingMinutes);
   const reads = S.sessions.filter(s => s.kind === 'read' && s.status).sort((a, b) => b.startTs - a.startTs);
-  const streak = (() => { let n = 0; for (let i = readingMinutes(k) >= 10 ? 0 : 1; i < 365; i++) { if (readingMinutes(addDays(k, -i)) >= 10) n++; else break; } return n; })();
-  return `<div class="card accent-card"><div class="row between"><div><p class="label">TODAY</p><p class="stat num" style="margin-top:4px">${Math.round(readingMinutes(k))}<span class="muted small"> / 10 min</span></p><p class="xs muted" style="margin-top:4px">${streak ? `${plural(streak, 'day')} in a row` : 'Start a reading run today'}</p></div>${ring(readingMinutes(k) / 10, 64, 6)}</div>
+  const streak = (() => { let n = 0; for (let i = readingMinutes(k) >= readingGoal() ? 0 : 1; i < 365; i++) { if (readingMinutes(addDays(k, -i)) >= readingGoal()) n++; else break; } return n; })();
+  return `<div class="card accent-card"><div class="row between"><div><p class="label">TODAY</p><p class="stat num" style="margin-top:4px">${Math.round(readingMinutes(k))}<span class="muted small"> / ${fmtDur(readingGoal())}</span></p><button class="link xs" style="margin-top:2px" data-action="read-goal">Change daily goal</button><p class="xs muted" style="margin-top:4px">${streak ? `${plural(streak, 'day')} in a row` : 'Start a reading run today'}</p></div>${ring(readingMinutes(k) / readingGoal(), 64, 6)}</div>
     <button class="btn btn-accent btn-block" style="margin-top:16px" data-action="read-start">${icon('book', 18)} Start reading session</button></div>
   <div class="section-title"><h2>Your reading</h2><button class="link" data-action="read-item-new">Add</button></div>
   <div class="list">${S.readingItems.filter(r => !r.done).length ? S.readingItems.filter(r => !r.done).map(r => `<div class="li"><div class="grow"><p>${esc(r.title)}</p><p class="xs muted">${esc(r.type)}${r.total ? ` · ${esc(r.progress || 0)} / ${esc(r.total)}` : r.progress ? ` · at ${esc(r.progress)}` : ''}</p>${r.total && Number(r.total) ? `<div style="margin-top:6px">${bar((Number(r.progress) || 0) / Number(r.total))}</div>` : ''}</div>
     <button class="btn btn-ghost btn-sm" data-action="read-start" data-id="${r.id}">Read</button><button class="icon-btn" style="width:34px;height:34px" data-action="read-item-done" data-id="${r.id}" aria-label="Mark finished">${icon('check', 15)}</button></div>`).join('') : empty('Nothing added', 'Add a book, article or academic material to track progress.')}</div>
   <div class="section-title"><h2>Last 14 days</h2></div>
-  <div class="card">${mins.some(Boolean) ? barChart(mins.map(Math.round), ks.map(dow), { target: 10, fmt: (v) => v + ' min' }) : empty('No reading sessions yet', 'Your daily reading history appears here.')}</div>
+  <div class="card">${mins.some(Boolean) ? barChart(mins.map(Math.round), ks.map(dow), { target: readingGoal(), fmt: (v) => v + ' min' }) : empty('No reading sessions yet', 'Your daily reading history appears here.')}</div>
   <div class="section-title"><h2>Sessions & comprehension</h2></div>
   <div class="list">${reads.length ? reads.slice(0, 12).map(s => `<details class="entry"><summary style="list-style:none;cursor:pointer"><div class="row between"><b style="font-weight:600" class="small">${esc(s.reading.title || 'Reading')}</b><span class="xs muted">${fmtWhen(s.startTs)}</span></div>
     <p class="xs muted" style="margin-top:3px">${fmtMins(sessMins(s))}${s.reading.rating ? ` · understanding ${s.reading.rating}/5` : ''}${s.reading.comprehension ? ' · <span class="accent">summary written</span>' : ''}</p></summary>
@@ -2571,7 +2609,7 @@ on('read-start', (el) => {
   openSheet(`${sheetHead('Reading session', 'Distraction-free. A few questions at the end.')}
     ${item ? `<p class="t2" style="margin-bottom:14px">${esc(item.title)}</p>` : `<label class="field"><span>What are you reading?</span>${S.readingItems.filter(r => !r.done).length ? `<select class="input" id="rs-item"><option value="">Something new…</option>${S.readingItems.filter(r => !r.done).map(r => `<option value="${r.id}">${esc(r.title)}</option>`).join('')}</select>` : ''}<input class="input" id="rs-title" style="margin-top:8px" maxlength="140" placeholder="Book, article or academic material"></label>`}
     <label class="field"><span>Reading objective</span><input class="input" id="rs-obj" maxlength="140" placeholder="e.g. Chapter 3, pages 40–55"></label>
-    <label class="field"><span>Duration</span>${chipGroup('rdur', [['10', '10 min'], ['15', '15 min'], ['25', '25 min'], ['40', '40 min']], ['15'])}</label>
+    ${durationPicker(readPrefs().mins)}
     <div class="li" style="padding:4px 2px;border:0"><div class="grow"><p>Phone in another room</p></div>${toggle('phonefree', true)}</div>
     <p class="err" id="rs-err" hidden>Choose or name what you're reading.</p>
     <button class="btn btn-accent btn-block" style="margin-top:10px" data-action="read-go" data-id="${item ? item.id : ''}">Start reading</button>`);
@@ -2582,7 +2620,9 @@ on('read-go', (el) => {
   let title = item ? item.title : ($('#rs-title', sh) ? $('#rs-title', sh).value.trim() : '');
   if (!title) { $('#rs-err', sh).hidden = false; return; }
   if (!item) { item = { id: uid(), title, type: 'Book', total: '', progress: '', done: false }; S.readingItems.push(item); }
-  const obj = $('#rs-obj', sh).value.trim(), pf = sh.querySelector('[name=phonefree]').checked, mins = Number(chipValue(sh, 'rdur') || 15);
+  const obj = $('#rs-obj', sh).value.trim(), pf = sh.querySelector('[name=phonefree]').checked, mins = pickedMinutes(sh);
+  if (mins < 5) { $('#rs-err', sh).textContent = 'Set at least 5 minutes.'; $('#rs-err', sh).hidden = false; return; }
+  readPrefs().mins = mins; save();
   closeAllSheets();
   beginSession({ kind: 'read', task: 'Reading', objective: obj || `Read ${title}`, plannedMin: mins, phoneFree: pf, reading: { itemId: item.id, title, objective: obj, progressTo: item.progress || '' } });
 });
@@ -2666,7 +2706,7 @@ function suggestedPriorities() {
   if (!d.objective) out.push('Set one clear objective for today on the Home screen.');
   if (focusMinutes(k) < 5) out.push(abandonedRecently() >= 2 ? 'Do one 5-minute Just Start session. Nothing more is required.' : `Complete one ${TRAIN_LEVELS[S.attention.level - 1]}-minute focus session.`);
   if (!S.workouts.some(w => w.date === k)) out.push(workoutsBetween(addDays(k, -6), k).length < 2 ? 'Do the 5-minute mini workout.' : `Do your ${S.profile.exerciseMins}-minute workout.`);
-  if (readingMinutes(k) < 10) out.push('Read for 10 minutes with your phone in another room.');
+  if (readingMinutes(k) < readingGoal()) out.push(`Read for ${fmtDur(readingGoal())} with your phone in another room.`);
   const ev = urgeEvents(14); if (ev.length >= 3) { const top = countBy(ev, e => hourBucket(e.ts))[0]; out.push(`Plan for ${top[0].toLowerCase()}. That's when most urges happen. Decide now what you'll do instead.`); }
   if (d.screen == null) out.push('Log your screen time this evening.');
   out.push(`Phone out of the bedroom by ${fmtClock(fromMin((toMin(S.profile.sleep) ?? 1380) - 30))}.`);
